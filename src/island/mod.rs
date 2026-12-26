@@ -575,6 +575,7 @@ pub struct IslandWindow {
     clock_tab: crate::clock::ClockTab,
     clock_scroll: usize,
     clock_city_picker: bool,
+    clock_city_region: crate::clock::WorldRegion,
     clock_alarm_editor: Option<crate::widgets::ClockAlarmEditor>,
     clipboard_was_expanded: bool,
     clipboard_was_enabled: bool,
@@ -873,6 +874,7 @@ impl IslandWindow {
                 clock_tab: crate::clock::ClockTab::WorldClock,
                 clock_scroll: 0,
                 clock_city_picker: false,
+                clock_city_region: crate::clock::WorldRegion::All,
                 clock_alarm_editor: None,
                 clipboard_was_expanded: false,
                 clipboard_was_enabled: cfg.clipboard_widget_enabled,
@@ -937,14 +939,23 @@ impl IslandWindow {
         if !cfg.clock_widget_enabled {
             return;
         }
-        if self.widget_monitor.take_clock_chime() && cfg.clock_alarm_sound {
-            let snd = if cfg.toast_sound == crate::config::ToastSound::Mute {
-                crate::config::ToastSound::Crisp
-            } else {
-                cfg.toast_sound
-            };
-            let vol = cfg.toast_volume_percent.max(55);
-            crate::toast::play_toast_sound(snd, vol);
+        if let Some(cmd) = self.widget_monitor.take_clock_sound_cmd() {
+            match cmd {
+                crate::clock::ClockSoundCommand::Start { ringtone_override } => {
+                    if cfg.clock_alarm_sound {
+                        let tone = ringtone_override.unwrap_or(cfg.clock_alarm_ringtone);
+                        crate::alarm_audio::play_alarm_sound(
+                            tone,
+                            &cfg.clock_alarm_custom_path,
+                            cfg.clock_alarm_volume_percent,
+                            true,
+                        );
+                    }
+                }
+                crate::clock::ClockSoundCommand::Stop => {
+                    crate::alarm_audio::stop_alarm_sound();
+                }
+            }
         }
         if let Some((title, detail)) = self.widget_monitor.take_clock_toast() {
             let id = std::time::SystemTime::now()
@@ -2631,7 +2642,7 @@ impl IslandWindow {
                 }
             }
             HitTarget::Clock(clock_hit) => {
-                use crate::clock::{AlarmItem, ClockTab, ALARM_LABEL_PRESETS};
+                use crate::clock::{AlarmItem, AlarmRingtone, ClockTab, ALARM_LABEL_PRESETS};
                 use crate::widgets::{ClockAlarmEditor, ClockHit};
                 match clock_hit {
                     ClockHit::SelectTab(tab) => {
@@ -2639,17 +2650,22 @@ impl IslandWindow {
                         self.clock_scroll = 0;
                         self.clock_city_picker = false;
                         self.clock_alarm_editor = None;
+                        if self.widget_monitor.snapshot().clock.ringing_title.is_none() {
+                            crate::alarm_audio::stop_alarm_sound();
+                        }
                         self.widget_monitor.set_clock_active_tab(tab);
                         self.dirty = true;
                         IslandEvent::None
                     }
                     ClockHit::StopRinging => {
                         self.widget_monitor.clock_service_mut().stop_ringing();
+                        crate::alarm_audio::stop_alarm_sound();
                         self.dirty = true;
                         IslandEvent::None
                     }
                     ClockHit::SnoozeRinging => {
                         self.widget_monitor.clock_service_mut().snooze_ringing();
+                        crate::alarm_audio::stop_alarm_sound();
                         self.dirty = true;
                         IslandEvent::None
                     }
@@ -2657,6 +2673,14 @@ impl IslandWindow {
                         self.clock_city_picker = !self.clock_city_picker;
                         self.clock_scroll = 0;
                         self.dirty = true;
+                        IslandEvent::None
+                    }
+                    ClockHit::SelectCityRegion(reg) => {
+                        if self.clock_city_region != reg {
+                            self.clock_city_region = reg;
+                            self.clock_scroll = 0;
+                            self.dirty = true;
+                        }
                         IslandEvent::None
                     }
                     ClockHit::AddCity(cid) => {
@@ -2699,6 +2723,7 @@ impl IslandWindow {
                             minute: next_min,
                             repeat_mask: 0,
                             label: "闹钟".to_string(),
+                            ringtone: None,
                         });
                         self.dirty = true;
                         IslandEvent::None
@@ -2721,6 +2746,7 @@ impl IslandWindow {
                                 minute: a.minute,
                                 repeat_mask: a.repeat_mask,
                                 label: a.label.clone(),
+                                ringtone: a.ringtone,
                             });
                             self.dirty = true;
                         }
@@ -2772,7 +2798,36 @@ impl IslandWindow {
                         }
                         IslandEvent::None
                     }
+                    ClockHit::AlarmEdNextRingtone => {
+                        if let Some(ed) = &mut self.clock_alarm_editor {
+                            ed.ringtone = match ed.ringtone {
+                                None => Some(AlarmRingtone::ALL[0]),
+                                Some(rt) => {
+                                    let next_idx = rt.to_index() + 1;
+                                    if next_idx < AlarmRingtone::ALL.len() {
+                                        Some(AlarmRingtone::ALL[next_idx])
+                                    } else {
+                                        None
+                                    }
+                                }
+                            };
+                            if cfg.clock_alarm_sound {
+                                let tone = ed.ringtone.unwrap_or(cfg.clock_alarm_ringtone);
+                                crate::alarm_audio::play_alarm_sound(
+                                    tone,
+                                    &cfg.clock_alarm_custom_path,
+                                    cfg.clock_alarm_volume_percent,
+                                    false,
+                                );
+                            }
+                            self.dirty = true;
+                        }
+                        IslandEvent::None
+                    }
                     ClockHit::AlarmEdSave => {
+                        if self.widget_monitor.snapshot().clock.ringing_title.is_none() {
+                            crate::alarm_audio::stop_alarm_sound();
+                        }
                         if let Some(ed) = self.clock_alarm_editor.take() {
                             let mut alarms = cfg.clock_alarms.clone();
                             if let Some(eid) = ed.editing_id {
@@ -2781,6 +2836,7 @@ impl IslandWindow {
                                     a.minute = ed.minute;
                                     a.repeat_mask = ed.repeat_mask;
                                     a.label = ed.label;
+                                    a.ringtone = ed.ringtone;
                                     a.enabled = true;
                                 }
                             } else {
@@ -2792,6 +2848,7 @@ impl IslandWindow {
                                     enabled: true,
                                     repeat_mask: ed.repeat_mask,
                                     label: ed.label,
+                                    ringtone: ed.ringtone,
                                 });
                             }
                             alarms.sort_by_key(|a| (a.hour, a.minute, a.id));
@@ -2802,11 +2859,17 @@ impl IslandWindow {
                         }
                     }
                     ClockHit::AlarmEdCancel => {
+                        if self.widget_monitor.snapshot().clock.ringing_title.is_none() {
+                            crate::alarm_audio::stop_alarm_sound();
+                        }
                         self.clock_alarm_editor = None;
                         self.dirty = true;
                         IslandEvent::None
                     }
                     ClockHit::AlarmEdDelete => {
+                        if self.widget_monitor.snapshot().clock.ringing_title.is_none() {
+                            crate::alarm_audio::stop_alarm_sound();
+                        }
                         if let Some(ed) = self.clock_alarm_editor.take() {
                             if let Some(eid) = ed.editing_id {
                                 let mut alarms = cfg.clock_alarms.clone();
@@ -4088,6 +4151,7 @@ impl IslandWindow {
                 self.clock_tab,
                 self.clock_scroll,
                 self.clock_city_picker,
+                self.clock_city_region,
                 self.clock_alarm_editor.as_ref(),
                 self.file_relay_scroll,
                 anim_time,

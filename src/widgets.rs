@@ -42,8 +42,8 @@ use crate::clipboard::{
     ClipboardWidgetStyle,
 };
 use crate::clock::{
-    ClockCompactAccent, ClockService, ClockSnapshot, ClockTab, ClockWidgetStyle, PomodoroPhase,
-    TimerMode, WORLD_CITY_CATALOG,
+    AlarmRingtone, ClockCompactAccent, ClockService, ClockSnapshot, ClockSoundCommand, ClockTab,
+    ClockWidgetStyle, PomodoroPhase, TimerMode, WorldRegion, WORLD_CITY_CATALOG,
 };
 use crate::config::AppConfig;
 use crate::file_relay::{FileRelayCompactStyle, FileRelaySnapshot};
@@ -218,6 +218,7 @@ pub enum ClockHit {
     StopRinging,
     SnoozeRinging,
     ToggleCityPicker,
+    SelectCityRegion(WorldRegion),
     AddCity(&'static str),
     RemoveCity(usize),
     SetDefaultCity(&'static str),
@@ -230,6 +231,7 @@ pub enum ClockHit {
     AlarmEdMinDown,
     AlarmEdWeekday(u8),
     AlarmEdNextLabel,
+    AlarmEdNextRingtone,
     AlarmEdSave,
     AlarmEdCancel,
     AlarmEdDelete,
@@ -279,6 +281,7 @@ pub struct ClockAlarmEditor {
     pub minute: u8,
     pub repeat_mask: u8,
     pub label: String,
+    pub ringtone: Option<AlarmRingtone>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -638,8 +641,8 @@ impl WidgetMonitor {
         self.clock_service.is_realtime_active(expanded_on_clock, self.clock_active_tab)
     }
 
-    pub fn take_clock_chime(&mut self) -> bool {
-        self.clock_service.take_pending_chime()
+    pub fn take_clock_sound_cmd(&mut self) -> Option<ClockSoundCommand> {
+        self.clock_service.take_pending_sound_cmd()
     }
 
     pub fn take_clock_toast(&mut self) -> Option<(String, String)> {
@@ -3340,6 +3343,7 @@ impl WidgetRenderer {
         clock_tab: ClockTab,
         clock_scroll: usize,
         clock_city_picker: bool,
+        clock_city_region: WorldRegion,
         clock_alarm_editor: Option<&ClockAlarmEditor>,
         clock_hover: ClockHit,
         ai_hover: AiQuotaHit,
@@ -3425,6 +3429,7 @@ impl WidgetRenderer {
                     clock_tab,
                     clock_scroll,
                     clock_city_picker,
+                    clock_city_region,
                     clock_alarm_editor,
                     clock_hover,
                     clock_layout,
@@ -7523,6 +7528,7 @@ impl WidgetRenderer {
         active_tab: ClockTab,
         scroll: usize,
         city_picker_open: bool,
+        city_region: WorldRegion,
         alarm_editor: Option<&ClockAlarmEditor>,
         hover: ClockHit,
         layout: &mut ClockCardLayout,
@@ -7653,43 +7659,69 @@ impl WidgetRenderer {
         match active_tab {
             ClockTab::WorldClock => {
                 let default_city_name = if !cfg.clock_default_city.is_empty() {
-                    crate::clock::find_world_city(&cfg.clock_default_city).map(|c| c.name_zh)
+                    crate::clock::find_world_city(&cfg.clock_default_city).map(|c| c.display_name())
                 } else {
                     None
                 };
-                let local_str = if city_picker_open {
-                    "选择城市  滚轮查看更多".to_string()
-                } else if let Some(dname) = default_city_name {
-                    if ck.world_clocks.len() > 3 {
-                        if crate::i18n::is_english() {
-                            format!("Default: {} · Local {:02}:{:02} · Scroll", crate::i18n::tr(dname), ck.local_hour, ck.local_minute)
+                if city_picker_open {
+                    // 地区快筛胶囊列（全部/亚洲/欧洲/美洲/大洋洲/非洲）+ 返回按钮
+                    let reg_area_w = (body_w - 62.0).max(180.0);
+                    let reg_gap = 3.0;
+                    let reg_w = ((reg_area_w - reg_gap * 5.0) / 6.0).floor().max(26.0);
+                    for (ri, reg) in WorldRegion::ALL.iter().copied().enumerate() {
+                        let rr = Rect {
+                            x: body_x + ri as f32 * (reg_w + reg_gap),
+                            y: body_y,
+                            w: reg_w,
+                            h: 18.0,
+                        };
+                        let rhit = ClockHit::SelectCityRegion(reg);
+                        let is_sel = reg == city_region;
+                        let bg = if is_sel {
+                            Self::clock_accent_color(ClockCompactAccent::Countdown, is_dark, 0.22 * alpha)
+                        } else if hover == rhit {
+                            row_hover
                         } else {
-                            format!("默认显示：{}  ·  本地 {:02}:{:02}  ·  滚轮翻页", dname, ck.local_hour, ck.local_minute)
+                            row_bg
+                        };
+                        fill_pill(rr, 6.0, bg);
+                        self.draw_direct_text(
+                            dc,
+                            reg.label_zh(),
+                            &self.fmt_clock_chip,
+                            rr,
+                            brush,
+                            if is_sel { amber } else { sec },
+                        );
+                        layout.zones.push((rhit, rr));
+                    }
+                } else {
+                    let local_str = if let Some(dname) = default_city_name {
+                        if ck.world_clocks.len() > 3 {
+                            if crate::i18n::is_english() {
+                                format!("Default: {} · Local {:02}:{:02} · Scroll", dname, ck.local_hour, ck.local_minute)
+                            } else {
+                                format!("默认显示：{}  ·  本地 {:02}:{:02}  ·  滚轮翻页", dname, ck.local_hour, ck.local_minute)
+                            }
+                        } else if crate::i18n::is_english() {
+                            format!("Default: {} · Local {:02}:{:02}", dname, ck.local_hour, ck.local_minute)
+                        } else {
+                            format!("默认显示：{}  ·  本地 {:02}:{:02}", dname, ck.local_hour, ck.local_minute)
                         }
                     } else if crate::i18n::is_english() {
-                        format!("Default: {} · Local {:02}:{:02}", crate::i18n::tr(dname), ck.local_hour, ck.local_minute)
-                    } else {
-                        format!("默认显示：{}  ·  本地 {:02}:{:02}", dname, ck.local_hour, ck.local_minute)
-                    }
-                } else if ck.world_clocks.len() > 3 {
-                    if crate::i18n::is_english() {
                         format!("Local {:02}:{:02}:{:02} · Tap ★ to pin", ck.local_hour, ck.local_minute, ck.local_second)
                     } else {
                         format!("本地时间  {:02}:{:02}:{:02}  ·  点★设默认", ck.local_hour, ck.local_minute, ck.local_second)
-                    }
-                } else if crate::i18n::is_english() {
-                    format!("Local {:02}:{:02}:{:02} · Tap ★ to pin", ck.local_hour, ck.local_minute, ck.local_second)
-                } else {
-                    format!("本地时间  {:02}:{:02}:{:02}  ·  点★设默认", ck.local_hour, ck.local_minute, ck.local_second)
-                };
-                self.draw_direct_text(
-                    dc,
-                    &local_str,
-                    &self.fmt_exp_tiny_left,
-                    Rect { x: body_x + 2.0, y: body_y, w: body_w - 68.0, h: 18.0 },
-                    brush,
-                    muted,
-                );
+                    };
+                    self.draw_direct_text(
+                        dc,
+                        &local_str,
+                        &self.fmt_exp_tiny_left,
+                        Rect { x: body_x + 2.0, y: body_y, w: body_w - 68.0, h: 18.0 },
+                        brush,
+                        muted,
+                    );
+                }
                 let add_r = Rect { x: body_x + body_w - 58.0, y: body_y, w: 58.0, h: 18.0 };
                 fill_pill(add_r, 6.0, if hover == ClockHit::ToggleCityPicker { row_hover } else { row_bg });
                 self.draw_direct_text(
@@ -7705,19 +7737,25 @@ impl WidgetRenderer {
                 let list_y = body_y + 22.0;
                 if city_picker_open {
                     let cols = 3usize;
-                    let total_rows = WORLD_CITY_CATALOG.len().div_ceil(cols);
                     let visible_rows = 3usize;
+                    let total_matching = WORLD_CITY_CATALOG
+                        .iter()
+                        .filter(|c| city_region.matches(c.region))
+                        .count();
+                    let total_rows = total_matching.div_ceil(cols);
                     layout.max_scroll = total_rows.saturating_sub(visible_rows);
                     let start_row = scroll.min(layout.max_scroll);
                     let col_gap = 6.0;
-                    let row_gap = 4.0;
+                    let row_gap = 3.5;
                     let cell_w = (body_w - col_gap * 2.0) / 3.0;
-                    let cell_h = 29.0;
+                    let cell_h = 26.5;
+                    let mut iter = WORLD_CITY_CATALOG
+                        .iter()
+                        .filter(|c| city_region.matches(c.region))
+                        .skip(start_row * cols);
                     for vr in 0..visible_rows {
-                        let r_idx = start_row + vr;
                         for c_idx in 0..cols {
-                            let idx = r_idx * cols + c_idx;
-                            let Some(city) = WORLD_CITY_CATALOG.get(idx) else { break };
+                            let Some(city) = iter.next() else { break };
                             let cr = Rect {
                                 x: body_x + c_idx as f32 * (cell_w + col_gap),
                                 y: list_y + vr as f32 * (cell_h + row_gap),
@@ -7734,11 +7772,44 @@ impl WidgetRenderer {
                                 row_bg
                             };
                             fill_pill(cr, 8.0, bg);
-                            let label = if added { format!("✓ {}", city.name_zh) } else { city.name_zh.to_string() };
+                            let cname = city.display_name();
+                            let label = if added {
+                                format!("✓ {cname}")
+                            } else {
+                                cname.to_string()
+                            };
                             self.draw_direct_text(dc, &label, &self.fmt_clock_btn, cr, brush, if added { amber } else { fg });
                             layout.zones.push((hit, cr));
                         }
                     }
+                    let footer_y = list_y + visible_rows as f32 * (cell_h + row_gap);
+                    let total_pages = total_rows.div_ceil(visible_rows).max(1);
+                    let cur_page = (start_row / visible_rows + 1).min(total_pages);
+                    let foot = if crate::i18n::is_english() {
+                        format!(
+                            "{} · {} cities · {}/{} · Scroll (more search in Settings)",
+                            crate::i18n::tr(city_region.label_zh()),
+                            total_matching,
+                            cur_page,
+                            total_pages
+                        )
+                    } else {
+                        format!(
+                            "{} · 共{}城 · 第{}/{}页 · 滚轮翻页（设置页可搜索）",
+                            city_region.label_zh(),
+                            total_matching,
+                            cur_page,
+                            total_pages
+                        )
+                    };
+                    self.draw_direct_text(
+                        dc,
+                        &foot,
+                        &self.fmt_exp_tiny_center,
+                        Rect { x: body_x, y: footer_y, w: body_w, h: 13.0 },
+                        brush,
+                        muted,
+                    );
                 } else if ck.world_clocks.is_empty() {
                     self.draw_direct_text(
                         dc,
@@ -7765,9 +7836,9 @@ impl WidgetRenderer {
                         }
                         self.draw_direct_text(
                             dc,
-                            entry.name_zh,
+                            entry.display_name(),
                             &self.fmt_clip_row,
-                            Rect { x: rr.x + 23.0, y: rr.y, w: 68.0, h: rr.h },
+                            Rect { x: rr.x + 23.0, y: rr.y, w: 78.0, h: rr.h },
                             brush,
                             fg,
                         );
@@ -7775,7 +7846,7 @@ impl WidgetRenderer {
                             dc,
                             &entry.relative_text,
                             &self.fmt_exp_tiny_left,
-                            Rect { x: rr.x + 92.0, y: rr.y, w: (rr.w - 200.0).max(48.0), h: rr.h },
+                            Rect { x: rr.x + 102.0, y: rr.y, w: (rr.w - 210.0).max(48.0), h: rr.h },
                             brush,
                             muted,
                         );
@@ -7876,16 +7947,41 @@ impl WidgetRenderer {
                         layout.zones.push((hit, r));
                     }
 
-                    let lbl_r = Rect { x: rx, y: body_y + 38.0, w: rw, h: 26.0 };
+                    let mid_gap = 5.0;
+                    let half_w = (rw - mid_gap) * 0.5;
+                    let lbl_r = Rect { x: rx, y: body_y + 38.0, w: half_w, h: 26.0 };
+                    let tone_r = Rect { x: rx + half_w + mid_gap, y: body_y + 38.0, w: half_w, h: 26.0 };
                     fill_pill(lbl_r, 8.0, if hover == ClockHit::AlarmEdNextLabel { row_hover } else { row_bg });
                     let lbl_txt = if crate::i18n::is_english() {
-            let l = if ed.label.is_empty() { crate::i18n::tr("Alarm") } else { crate::i18n::tr(ed.label.as_str()) };
-            format!("Label: {l}  (Tap to cycle)")
-        } else {
-            format!("标签：{}   点击切换", if ed.label.is_empty() { "闹钟" } else { ed.label.as_str() })
-        };
+                        let l = if ed.label.is_empty() { crate::i18n::tr("Alarm") } else { crate::i18n::tr(ed.label.as_str()) };
+                        format!("Tag: {l}")
+                    } else {
+                        format!("标签：{}", if ed.label.is_empty() { "闹钟" } else { ed.label.as_str() })
+                    };
                     self.draw_direct_text(dc, &lbl_txt, &self.fmt_clock_btn, lbl_r, brush, fg);
                     layout.zones.push((ClockHit::AlarmEdNextLabel, lbl_r));
+
+                    fill_pill(tone_r, 8.0, if hover == ClockHit::AlarmEdNextRingtone { row_hover } else { row_bg });
+                    let tone_txt = if crate::i18n::is_english() {
+                        match ed.ringtone {
+                            None => "Tone: Default".to_string(),
+                            Some(rt) => format!("Tone: {}", crate::i18n::tr(rt.label_zh())),
+                        }
+                    } else {
+                        match ed.ringtone {
+                            None => "铃声：默认".to_string(),
+                            Some(rt) => format!("铃声：{}", rt.label_zh()),
+                        }
+                    };
+                    self.draw_direct_text(
+                        dc,
+                        &tone_txt,
+                        &self.fmt_clock_btn,
+                        tone_r,
+                        brush,
+                        if ed.ringtone.is_some() { amber } else { fg },
+                    );
+                    layout.zones.push((ClockHit::AlarmEdNextRingtone, tone_r));
 
                     let act_y = body_y + body_h - 32.0;
                     let act_h = 28.0;
@@ -7957,11 +8053,11 @@ impl WidgetRenderer {
                             let s_col = if alarm.enabled { sec } else { muted };
                             let t_str = alarm.time_text();
                             self.draw_direct_text(dc, &t_str, &self.fmt_exp_hdr_bold, Rect { x: rr.x + 10.0, y: rr.y, w: 54.0, h: rr.h }, brush, t_col);
-                            let meta = format!(
-                                "{} · {}",
-                                if alarm.label.trim().is_empty() { "闹钟" } else { alarm.label.as_str() },
-                                alarm.repeat_summary()
-                            );
+                            let base_lbl = if alarm.label.trim().is_empty() { "闹钟" } else { alarm.label.as_str() };
+                            let meta = match alarm.ringtone {
+                                Some(rt) => format!("{} · {} · {}", base_lbl, alarm.repeat_summary(), crate::i18n::tr(rt.label_zh())),
+                                None => format!("{} · {}", base_lbl, alarm.repeat_summary()),
+                            };
                             self.draw_direct_text(
                                 dc,
                                 &meta,
@@ -11724,9 +11820,9 @@ mod tests {
             "sydney".into(),
         ];
         cfg.clock_alarms = vec![
-            AlarmItem { id: 1, hour: 7, minute: 30, enabled: true, repeat_mask: 0x1F, label: "起床".into() },
-            AlarmItem { id: 2, hour: 14, minute: 0, enabled: false, repeat_mask: 0, label: "会议".into() },
-            AlarmItem { id: 3, hour: 22, minute: 30, enabled: true, repeat_mask: 0x7F, label: "休息".into() },
+            AlarmItem { id: 1, hour: 7, minute: 30, enabled: true, repeat_mask: 0x1F, label: "起床".into(), ringtone: Some(AlarmRingtone::Radar) },
+            AlarmItem { id: 2, hour: 14, minute: 0, enabled: false, repeat_mask: 0, label: "会议".into(), ringtone: None },
+            AlarmItem { id: 3, hour: 22, minute: 30, enabled: true, repeat_mask: 0x7F, label: "休息".into(), ringtone: Some(AlarmRingtone::Harp) },
         ];
 
         let mut svc = crate::clock::ClockService::new();
@@ -11782,6 +11878,7 @@ mod tests {
             minute: 30,
             repeat_mask: 0x1F,
             label: "起床".into(),
+            ringtone: Some(AlarmRingtone::Radar),
         };
 
         struct Case<'a> {
@@ -11818,7 +11915,7 @@ mod tests {
                     dc.BeginDraw();
                     dc.Clear(Some(&rgba(0.92, 0.94, 0.96, 1.0)));
                 }
-                wr.draw_expanded_clock(&dc, &brush, &cfg, &s_hr.clock, narrow_pill, false, 1.0, tab, 0, false, None, ClockHit::None, &mut lay);
+                wr.draw_expanded_clock(&dc, &brush, &cfg, &s_hr.clock, narrow_pill, false, 1.0, tab, 0, false, WorldRegion::All, None, ClockHit::None, &mut lay);
                 unsafe { dc.EndDraw(None, None).expect("EndDraw narrow"); }
                 for &(hit, r) in &lay.zones {
                     assert!(r.x >= narrow_pill.x + 12.0 - 0.5 && r.x + r.w <= narrow_pill.x + narrow_pill.w - 12.0 + 0.5, "narrow {:?} out of X bounds: {:?}", hit, r);
@@ -11888,6 +11985,7 @@ mod tests {
                 c.tab,
                 0,
                 c.city_picker,
+                WorldRegion::All,
                 c.editor,
                 ClockHit::None,
                 &mut layout,

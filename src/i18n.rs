@@ -1236,6 +1236,7 @@ const DICT: &[(&str, &str)] = &[
     ("风力", "Wind"),
     ("风速风向", "Wind"),
     ("首尔", "Seoul"),
+    ("默认", "Default"),
     ("默认使用免费的 Open-Meteo，也可切换其他天气服务", "Uses Open-Meteo by default"),
     ("默认按当前网络自动定位，也可手动搜索切换城市", "Auto-locate by IP or pick a city"),
     ("默认自动监控主力显卡，也可手动切换", "Auto-picks main GPU, or choose one"),

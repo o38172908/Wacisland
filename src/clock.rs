@@ -38,58 +38,20 @@ impl ClockWidgetStyle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AlarmRingtone {
-    #[default]
-    Morning,
-    Radar,
-    Chimes,
-    Classic,
-    Harp,
-    Digital,
-    Gentle,
-    Custom,
+    #[default] Morning, Radar, Chimes, Classic, Harp, Digital, Gentle, Custom,
 }
 
 impl AlarmRingtone {
     pub const ALL: [Self; 8] = [
-        Self::Morning,
-        Self::Radar,
-        Self::Chimes,
-        Self::Classic,
-        Self::Harp,
-        Self::Digital,
-        Self::Gentle,
-        Self::Custom,
+        Self::Morning, Self::Radar, Self::Chimes, Self::Classic,
+        Self::Harp, Self::Digital, Self::Gentle, Self::Custom,
     ];
-
-    pub fn label_zh(self) -> &'static str {
-        match self {
-            Self::Morning => "晨光",
-            Self::Radar => "雷达",
-            Self::Chimes => "晶铃",
-            Self::Classic => "经典闹钟",
-            Self::Harp => "竖琴",
-            Self::Digital => "电子脉冲",
-            Self::Gentle => "柔和",
-            Self::Custom => "自定义音频",
-        }
-    }
-
-    pub fn from_index(idx: usize) -> Self {
-        Self::ALL.get(idx).copied().unwrap_or(Self::Morning)
-    }
-
-    pub fn to_index(self) -> usize {
-        match self {
-            Self::Morning => 0,
-            Self::Radar => 1,
-            Self::Chimes => 2,
-            Self::Classic => 3,
-            Self::Harp => 4,
-            Self::Digital => 5,
-            Self::Gentle => 6,
-            Self::Custom => 7,
-        }
-    }
+    pub const LABELS_ZH: [&'static str; 8] = [
+        "晨光", "雷达", "晶铃", "经典闹钟", "竖琴", "电子脉冲", "柔和", "自定义音频",
+    ];
+    pub fn label_zh(self) -> &'static str { Self::LABELS_ZH[self.to_index()] }
+    pub fn from_index(idx: usize) -> Self { Self::ALL.get(idx).copied().unwrap_or(Self::Morning) }
+    pub fn to_index(self) -> usize { Self::ALL.iter().position(|&r| r == self).unwrap_or(0) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -140,53 +102,18 @@ impl PomodoroPhase {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum WorldRegion {
-    #[default]
-    All,
-    Asia,
-    Europe,
-    Americas,
-    Oceania,
-    Africa,
-}
+pub enum WorldRegion { #[default] All, Asia, Europe, Americas, Oceania, Africa }
 
 impl WorldRegion {
-    pub const ALL: [Self; 6] = [
-        Self::All,
-        Self::Asia,
-        Self::Europe,
-        Self::Americas,
-        Self::Oceania,
-        Self::Africa,
-    ];
-
+    pub const ALL: [Self; 6] = [Self::All, Self::Asia, Self::Europe, Self::Americas, Self::Oceania, Self::Africa];
     pub fn label_zh(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::Asia => "亚洲",
-            Self::Europe => "欧洲",
-            Self::Americas => "美洲",
-            Self::Oceania => "大洋洲",
-            Self::Africa => "非洲",
-        }
+        match self { Self::All => "全部", Self::Asia => "亚洲", Self::Europe => "欧洲", Self::Americas => "美洲", Self::Oceania => "大洋洲", Self::Africa => "非洲" }
     }
-
-    pub fn matches(self, city_region: Self) -> bool {
-        self == Self::All || self == city_region
-    }
+    pub fn matches(self, r: Self) -> bool { self == Self::All || self == r }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DstRule {
-    None,
-    Us,
-    Eu,
-    Au,
-    Nz,
-    Egypt,
-    Israel,
-    Chile,
-}
+pub enum DstRule { None, Us, Eu, Au, Nz, Egypt, Israel, Chile }
 
 #[derive(Debug, Clone, Copy)]
 pub struct WorldCityDef {
@@ -202,47 +129,16 @@ pub struct WorldCityDef {
 }
 
 impl WorldCityDef {
-    #[inline]
-    pub fn display_name(&self) -> &'static str {
-        if crate::i18n::is_english() {
-            self.name_en
-        } else {
-            self.name_zh
-        }
-    }
-
-    #[inline]
-    pub fn display_country(&self) -> &'static str {
-        if crate::i18n::is_english() {
-            self.country_en
-        } else {
-            self.country_zh
-        }
-    }
-
+    #[inline] pub fn display_name(&self) -> &'static str { crate::i18n::pick(self.name_zh, self.name_en) }
+    #[inline] pub fn display_country(&self) -> &'static str { crate::i18n::pick(self.country_zh, self.country_en) }
     pub fn current_offset_min(&self, utc_st: SYSTEMTIME) -> i32 {
-        let dst_bonus = if is_dst_active_utc(self.dst, self.std_offset_min, utc_st) {
-            60
-        } else {
-            0
-        };
-        self.std_offset_min + dst_bonus
+        self.std_offset_min + if is_dst_active_utc(self.dst, self.std_offset_min, utc_st) { 60 } else { 0 }
     }
 }
 
 macro_rules! city {
     ($id:expr, $zh:expr, $en:expr, $czh:expr, $cen:expr, $reg:ident, $off:expr, $dst:ident, $ali:expr) => {
-        WorldCityDef {
-            id: $id,
-            name_zh: $zh,
-            name_en: $en,
-            country_zh: $czh,
-            country_en: $cen,
-            region: WorldRegion::$reg,
-            std_offset_min: $off,
-            dst: DstRule::$dst,
-            aliases: $ali,
-        }
+        WorldCityDef { id: $id, name_zh: $zh, name_en: $en, country_zh: $czh, country_en: $cen, region: WorldRegion::$reg, std_offset_min: $off, dst: DstRule::$dst, aliases: $ali }
     };
 }
 
@@ -461,103 +357,52 @@ pub fn find_world_city(id: &str) -> Option<&'static WorldCityDef> {
 }
 
 pub fn format_utc_offset(offset_min: i32) -> String {
-    let sign = if offset_min < 0 { '-' } else { '+' };
-    let abs = offset_min.abs();
-    let h = abs / 60;
-    let m = abs % 60;
-    if m == 0 {
-        format!("UTC{sign}{h}")
-    } else {
-        format!("UTC{sign}{h}:{m:02}")
-    }
+    let (sign, abs) = (if offset_min < 0 { '-' } else { '+' }, offset_min.abs());
+    if abs % 60 == 0 { format!("UTC{sign}{}", abs / 60) } else { format!("UTC{sign}{}:{:02}", abs / 60, abs % 60) }
 }
 
 pub fn current_city_utc_offset_label(def: &WorldCityDef) -> String {
-    let (utc_st, _) = read_system_and_local_time();
-    format_utc_offset(def.current_offset_min(utc_st))
+    format_utc_offset(def.current_offset_min(read_system_and_local_time().0))
 }
 
-/// 按地区与关键字检索城市，支持简/繁体中文、英文名、国家、拼音缩写与 UTC 偏移（如 `+8`、`-5`）。
-pub fn search_world_cities(
-    query: &str,
-    region: WorldRegion,
-    limit: usize,
-) -> Vec<&'static WorldCityDef> {
+/// 按地区与关键字检索城市，支持简/繁体中文、英文、国家、别名与 UTC 偏移（如 `+8`、`-5`）。
+pub fn search_world_cities(query: &str, region: WorldRegion, limit: usize) -> Vec<&'static WorldCityDef> {
     let q = query.trim();
     if q.is_empty() {
-        return WORLD_CITY_CATALOG
-            .iter()
-            .filter(|c| region.matches(c.region))
-            .take(limit)
-            .collect();
+        return WORLD_CITY_CATALOG.iter().filter(|c| region.matches(c.region)).take(limit).collect();
     }
-    let q_lower = q.to_ascii_lowercase();
-    let q_no_utc = q_lower
-        .strip_prefix("utc")
-        .or_else(|| q_lower.strip_prefix("gmt"))
-        .unwrap_or(&q_lower)
-        .trim();
-
-    let mut scored: Vec<(u8, usize, &'static WorldCityDef)> = Vec::new();
-    for (idx, city) in WORLD_CITY_CATALOG.iter().enumerate() {
-        if !region.matches(city.region) {
-            continue;
-        }
-        let rank = match_city_rank(city, q, &q_lower, q_no_utc);
-        if rank > 0 {
-            scored.push((rank, idx, city));
-        }
-    }
+    let ql = q.to_ascii_lowercase();
+    let q_utc = ql.strip_prefix("utc").or_else(|| ql.strip_prefix("gmt")).unwrap_or(&ql).trim();
+    let mut scored: Vec<(u8, usize, &'static WorldCityDef)> = WORLD_CITY_CATALOG
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| region.matches(c.region))
+        .filter_map(|(i, c)| {
+            let r = match_city_rank(c, q, &ql, q_utc);
+            (r > 0).then_some((r, i, c))
+        })
+        .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     scored.into_iter().take(limit).map(|(_, _, c)| c).collect()
 }
 
-fn match_city_rank(city: &WorldCityDef, q_raw: &str, q_lower: &str, q_no_utc: &str) -> u8 {
-    let en_lower = city.name_en.to_ascii_lowercase();
-    if city.name_zh == q_raw || en_lower == q_lower || city.id == q_lower {
-        return 100;
+fn match_city_rank(c: &WorldCityDef, q: &str, ql: &str, q_utc: &str) -> u8 {
+    let (en, trad) = (c.name_en.to_ascii_lowercase(), crate::i18n::to_zh_tw(c.name_zh));
+    if c.name_zh == q || trad.as_ref() == q || en == ql || c.id == ql { return 100; }
+    if c.name_zh.starts_with(q) || trad.starts_with(q) || en.starts_with(ql) { return 85; }
+    if c.name_zh.contains(q) || trad.contains(q) || en.contains(ql) { return 70; }
+    for tok in c.aliases.split_ascii_whitespace() {
+        if tok.eq_ignore_ascii_case(q) || tok == q { return 80; }
+        if tok.to_ascii_lowercase().starts_with(ql) || tok.contains(q) { return 62; }
     }
-    let trad_name = crate::i18n::to_zh_tw(city.name_zh);
-    if trad_name.as_ref() == q_raw {
-        return 100;
-    }
-    if city.name_zh.starts_with(q_raw)
-        || trad_name.starts_with(q_raw)
-        || en_lower.starts_with(q_lower)
-    {
-        return 85;
-    }
-    if city.name_zh.contains(q_raw) || trad_name.contains(q_raw) || en_lower.contains(q_lower) {
-        return 70;
-    }
-    // 别名与拼音/机场码/港台习惯译名匹配
-    for tok in city.aliases.split_ascii_whitespace() {
-        if tok.eq_ignore_ascii_case(q_raw) || tok == q_raw {
-            return 80;
-        }
-        if tok.to_ascii_lowercase().starts_with(q_lower) || tok.contains(q_raw) {
-            return 62;
-        }
-    }
-    // 国家名匹配
-    let country_en_lower = city.country_en.to_ascii_lowercase();
-    let trad_country = crate::i18n::to_zh_tw(city.country_zh);
-    if city.country_zh.contains(q_raw)
-        || trad_country.contains(q_raw)
-        || country_en_lower.contains(q_lower)
-    {
+    if c.country_zh.contains(q) || crate::i18n::to_zh_tw(c.country_zh).contains(q) || c.country_en.to_ascii_lowercase().contains(ql) {
         return 50;
     }
-    // UTC 偏移匹配（如 "+8"、"-5"、"utc+5:30"）
-    if q_no_utc.starts_with('+') || q_no_utc.starts_with('-') {
-        let off = format_utc_offset(city.std_offset_min);
-        let off_tail = off.strip_prefix("UTC").unwrap_or(&off);
-        if off_tail == q_no_utc {
-            return 45;
-        }
-        if off_tail.starts_with(q_no_utc) {
-            return 35;
-        }
+    if q_utc.starts_with(['+', '-']) {
+        let off = format_utc_offset(c.std_offset_min);
+        let tail = off.strip_prefix("UTC").unwrap_or(&off);
+        if tail == q_utc { return 45; }
+        if tail.starts_with(q_utc) { return 35; }
     }
     0
 }
@@ -671,14 +516,7 @@ pub struct WorldClockEntry {
 }
 
 impl WorldClockEntry {
-    #[inline]
-    pub fn display_name(&self) -> &'static str {
-        if crate::i18n::is_english() {
-            self.name_en
-        } else {
-            self.name_zh
-        }
-    }
+    #[inline] pub fn display_name(&self) -> &'static str { crate::i18n::pick(self.name_zh, self.name_en) }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1719,30 +1557,22 @@ fn compute_world_clock(
 }
 
 fn format_relative_offset(day_word: &str, diff_min: i32) -> String {
-    if crate::i18n::is_english() {
-        let day_en = crate::i18n::tr(day_word);
-        if diff_min == 0 {
-            return format!("{day_en}, same TZ");
-        }
-        let sign = if diff_min > 0 { '+' } else { '-' };
-        let abs = diff_min.abs();
-        let (h, m) = (abs / 60, abs % 60);
-        return match m {
-            0 => format!("{day_en} {sign}{h}h"),
-            30 => format!("{day_en} {sign}{h}.5h"),
-            _ if h > 0 => format!("{day_en} {sign}{h}h{m}m"),
-            _ => format!("{day_en} {sign}{m}m"),
+    let (en, sign, abs) = (crate::i18n::is_english(), if diff_min > 0 { '+' } else { '-' }, diff_min.abs());
+    let (h, m) = (abs / 60, abs % 60);
+    if en {
+        let d = crate::i18n::tr(day_word);
+        return match (diff_min, m) {
+            (0, _) => format!("{d}, same TZ"),
+            (_, 0) => format!("{d} {sign}{h}h"),
+            (_, 30) => format!("{d} {sign}{h}.5h"),
+            _ if h > 0 => format!("{d} {sign}{h}h{m}m"),
+            _ => format!("{d} {sign}{m}m"),
         };
     }
-    if diff_min == 0 {
-        return format!("{day_word} 同区");
-    }
-    let sign = if diff_min > 0 { '+' } else { '-' };
-    let abs = diff_min.abs();
-    let (h, m) = (abs / 60, abs % 60);
-    match m {
-        0 => format!("{day_word} {sign}{h}小时"),
-        30 => format!("{day_word} {sign}{h}.5小时"),
+    match (diff_min, m) {
+        (0, _) => format!("{day_word} 同区"),
+        (_, 0) => format!("{day_word} {sign}{h}小时"),
+        (_, 30) => format!("{day_word} {sign}{h}.5小时"),
         _ if h > 0 => format!("{day_word} {sign}{h}小时{m}分"),
         _ => format!("{day_word} {sign}{m}分"),
     }
@@ -1866,58 +1696,27 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn world_city_catalog_ids_are_unique_and_cover_major_regions() {
-        assert!(
-            WORLD_CITY_CATALOG.len() >= 140,
-            "expected expanded catalog >= 140 cities, got {}",
-            WORLD_CITY_CATALOG.len()
-        );
+    fn world_city_catalog_search_and_ringing_commands() {
+        assert!(WORLD_CITY_CATALOG.len() >= 140);
         let mut seen = HashSet::new();
         for c in WORLD_CITY_CATALOG {
-            assert!(seen.insert(c.id), "duplicate city id: {}", c.id);
-            assert!(!c.name_zh.is_empty() && !c.name_en.is_empty());
-            assert!((-720..=840).contains(&c.std_offset_min), "bad offset for {}", c.id);
-            assert_ne!(c.region, WorldRegion::All, "city {} must belong to a specific region", c.id);
+            assert!(seen.insert(c.id) && !c.name_zh.is_empty() && !c.name_en.is_empty());
+            assert!((-720..=840).contains(&c.std_offset_min) && c.region != WorldRegion::All);
         }
-        // 确认旧版全部 22 个城市 ID 完整保留（零破坏旧配置）
-        for legacy in [
-            "beijing", "tokyo", "seoul", "singapore", "bangkok", "dubai", "mumbai",
-            "sydney", "auckland", "london", "paris", "berlin", "zurich", "moscow",
-            "new_york", "los_angeles", "chicago", "toronto", "vancouver", "sao_paulo",
-            "cairo", "honolulu",
-        ] {
-            assert!(find_world_city(legacy).is_some(), "missing legacy city id {legacy}");
+        for legacy in ["beijing", "tokyo", "seoul", "singapore", "bangkok", "dubai", "mumbai", "sydney", "auckland", "london", "paris", "berlin", "zurich", "moscow", "new_york", "los_angeles", "chicago", "toronto", "vancouver", "sao_paulo", "cairo", "honolulu"] {
+            assert!(find_world_city(legacy).is_some(), "missing legacy {legacy}");
         }
-        for reg in [
-            WorldRegion::Asia,
-            WorldRegion::Europe,
-            WorldRegion::Americas,
-            WorldRegion::Oceania,
-            WorldRegion::Africa,
-        ] {
-            assert!(
-                WORLD_CITY_CATALOG.iter().filter(|c| c.region == reg).count() >= 10,
-                "region {reg:?} should have >= 10 cities"
-            );
+        for reg in [WorldRegion::Asia, WorldRegion::Europe, WorldRegion::Americas, WorldRegion::Oceania, WorldRegion::Africa] {
+            assert!(WORLD_CITY_CATALOG.iter().filter(|c| c.region == reg).count() >= 10);
         }
-    }
-
-    #[test]
-    fn world_city_search_supports_zh_trad_en_aliases_and_utc_offset() {
-        let s1 = search_world_cities("旧金山", WorldRegion::All, 5);
-        assert_eq!(s1.first().map(|c| c.id), Some("san_francisco"));
-
-        let s2 = search_world_cities("雪梨", WorldRegion::All, 5);
-        assert_eq!(s2.first().map(|c| c.id), Some("sydney"));
-
-        let s3 = search_world_cities("東京", WorldRegion::All, 5);
-        assert_eq!(s3.first().map(|c| c.id), Some("tokyo"));
-
-        let s4 = search_world_cities("nyc", WorldRegion::Americas, 5);
-        assert_eq!(s4.first().map(|c| c.id), Some("new_york"));
-
-        let s5 = search_world_cities("+5:45", WorldRegion::Asia, 5);
-        assert_eq!(s5.first().map(|c| c.id), Some("kathmandu"));
+        for (q, reg, expect) in [("旧金山", WorldRegion::All, "san_francisco"), ("雪梨", WorldRegion::All, "sydney"), ("東京", WorldRegion::All, "tokyo"), ("nyc", WorldRegion::Americas, "new_york"), ("+5:45", WorldRegion::Asia, "kathmandu")] {
+            assert_eq!(search_world_cities(q, reg, 5).first().map(|c| c.id), Some(expect));
+        }
+        let mut svc = ClockService::new();
+        svc.trigger_ringing(RingingKind::Alarm, Some(42), Some(AlarmRingtone::Classic), "起床".into(), "07:00 响铃中".into(), true);
+        assert_eq!(svc.take_pending_sound_cmd(), Some(ClockSoundCommand::Start { ringtone_override: Some(AlarmRingtone::Classic) }));
+        svc.stop_ringing();
+        assert_eq!(svc.take_pending_sound_cmd(), Some(ClockSoundCommand::Stop));
     }
 
     #[test]
@@ -2051,26 +1850,5 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(compute_next_alarm_hint(&[a], local), "1小时30分后响铃");
-    }
-
-    #[test]
-    fn ringing_emits_start_and_stop_sound_commands_cleanly() {
-        let mut svc = ClockService::new();
-        svc.trigger_ringing(
-            RingingKind::Alarm,
-            Some(42),
-            Some(AlarmRingtone::Classic),
-            "起床".to_string(),
-            "07:00 响铃中".to_string(),
-            true,
-        );
-        assert_eq!(
-            svc.take_pending_sound_cmd(),
-            Some(ClockSoundCommand::Start {
-                ringtone_override: Some(AlarmRingtone::Classic)
-            })
-        );
-        svc.stop_ringing();
-        assert_eq!(svc.take_pending_sound_cmd(), Some(ClockSoundCommand::Stop));
     }
 }

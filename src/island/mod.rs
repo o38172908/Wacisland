@@ -941,20 +941,16 @@ impl IslandWindow {
         }
         if let Some(cmd) = self.widget_monitor.take_clock_sound_cmd() {
             match cmd {
-                crate::clock::ClockSoundCommand::Start { ringtone_override } => {
-                    if cfg.clock_alarm_sound {
-                        let tone = ringtone_override.unwrap_or(cfg.clock_alarm_ringtone);
-                        crate::alarm_audio::play_alarm_sound(
-                            tone,
-                            &cfg.clock_alarm_custom_path,
-                            cfg.clock_alarm_volume_percent,
-                            true,
-                        );
-                    }
+                crate::clock::ClockSoundCommand::Start { ringtone_override } if cfg.clock_alarm_sound => {
+                    crate::alarm_audio::play_alarm_sound(
+                        ringtone_override.unwrap_or(cfg.clock_alarm_ringtone),
+                        &cfg.clock_alarm_custom_path,
+                        cfg.clock_alarm_volume_percent,
+                        true,
+                    );
                 }
-                crate::clock::ClockSoundCommand::Stop => {
-                    crate::alarm_audio::stop_alarm_sound();
-                }
+                crate::clock::ClockSoundCommand::Stop => crate::alarm_audio::stop_alarm_sound(),
+                _ => {}
             }
         }
         if let Some((title, detail)) = self.widget_monitor.take_clock_toast() {
@@ -2650,9 +2646,7 @@ impl IslandWindow {
                         self.clock_scroll = 0;
                         self.clock_city_picker = false;
                         self.clock_alarm_editor = None;
-                        if self.widget_monitor.snapshot().clock.ringing_title.is_none() {
-                            crate::alarm_audio::stop_alarm_sound();
-                        }
+                        crate::alarm_audio::stop_preview_sound();
                         self.widget_monitor.set_clock_active_tab(tab);
                         self.dirty = true;
                         IslandEvent::None
@@ -2802,19 +2796,11 @@ impl IslandWindow {
                         if let Some(ed) = &mut self.clock_alarm_editor {
                             ed.ringtone = match ed.ringtone {
                                 None => Some(AlarmRingtone::ALL[0]),
-                                Some(rt) => {
-                                    let next_idx = rt.to_index() + 1;
-                                    if next_idx < AlarmRingtone::ALL.len() {
-                                        Some(AlarmRingtone::ALL[next_idx])
-                                    } else {
-                                        None
-                                    }
-                                }
+                                Some(rt) => AlarmRingtone::ALL.get(rt.to_index() + 1).copied(),
                             };
                             if cfg.clock_alarm_sound {
-                                let tone = ed.ringtone.unwrap_or(cfg.clock_alarm_ringtone);
                                 crate::alarm_audio::play_alarm_sound(
-                                    tone,
+                                    ed.ringtone.unwrap_or(cfg.clock_alarm_ringtone),
                                     &cfg.clock_alarm_custom_path,
                                     cfg.clock_alarm_volume_percent,
                                     false,
@@ -2825,9 +2811,7 @@ impl IslandWindow {
                         IslandEvent::None
                     }
                     ClockHit::AlarmEdSave => {
-                        if self.widget_monitor.snapshot().clock.ringing_title.is_none() {
-                            crate::alarm_audio::stop_alarm_sound();
-                        }
+                        crate::alarm_audio::stop_preview_sound();
                         if let Some(ed) = self.clock_alarm_editor.take() {
                             let mut alarms = cfg.clock_alarms.clone();
                             if let Some(eid) = ed.editing_id {
@@ -2859,17 +2843,13 @@ impl IslandWindow {
                         }
                     }
                     ClockHit::AlarmEdCancel => {
-                        if self.widget_monitor.snapshot().clock.ringing_title.is_none() {
-                            crate::alarm_audio::stop_alarm_sound();
-                        }
+                        crate::alarm_audio::stop_preview_sound();
                         self.clock_alarm_editor = None;
                         self.dirty = true;
                         IslandEvent::None
                     }
                     ClockHit::AlarmEdDelete => {
-                        if self.widget_monitor.snapshot().clock.ringing_title.is_none() {
-                            crate::alarm_audio::stop_alarm_sound();
-                        }
+                        crate::alarm_audio::stop_preview_sound();
                         if let Some(ed) = self.clock_alarm_editor.take() {
                             if let Some(eid) = ed.editing_id {
                                 let mut alarms = cfg.clock_alarms.clone();

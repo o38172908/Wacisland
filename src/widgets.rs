@@ -7664,63 +7664,28 @@ impl WidgetRenderer {
                     None
                 };
                 if city_picker_open {
-                    // 地区快筛胶囊列（全部/亚洲/欧洲/美洲/大洋洲/非洲）+ 返回按钮
-                    let reg_area_w = (body_w - 62.0).max(180.0);
-                    let reg_gap = 3.0;
-                    let reg_w = ((reg_area_w - reg_gap * 5.0) / 6.0).floor().max(26.0);
+                    let reg_w = (((body_w - 62.0).max(180.0) - 15.0) / 6.0).floor().max(26.0);
                     for (ri, reg) in WorldRegion::ALL.iter().copied().enumerate() {
-                        let rr = Rect {
-                            x: body_x + ri as f32 * (reg_w + reg_gap),
-                            y: body_y,
-                            w: reg_w,
-                            h: 18.0,
-                        };
-                        let rhit = ClockHit::SelectCityRegion(reg);
-                        let is_sel = reg == city_region;
-                        let bg = if is_sel {
-                            Self::clock_accent_color(ClockCompactAccent::Countdown, is_dark, 0.22 * alpha)
-                        } else if hover == rhit {
-                            row_hover
-                        } else {
-                            row_bg
-                        };
-                        fill_pill(rr, 6.0, bg);
-                        self.draw_direct_text(
-                            dc,
-                            reg.label_zh(),
-                            &self.fmt_clock_chip,
-                            rr,
-                            brush,
-                            if is_sel { amber } else { sec },
-                        );
+                        let rr = Rect { x: body_x + ri as f32 * (reg_w + 3.0), y: body_y, w: reg_w, h: 18.0 };
+                        let (rhit, sel) = (ClockHit::SelectCityRegion(reg), reg == city_region);
+                        fill_pill(rr, 6.0, if sel { Self::clock_accent_color(ClockCompactAccent::Countdown, is_dark, 0.22 * alpha) } else if hover == rhit { row_hover } else { row_bg });
+                        self.draw_direct_text(dc, reg.label_zh(), &self.fmt_clock_chip, rr, brush, if sel { amber } else { sec });
                         layout.zones.push((rhit, rr));
                     }
                 } else {
                     let local_str = if let Some(dname) = default_city_name {
-                        if ck.world_clocks.len() > 3 {
-                            if crate::i18n::is_english() {
-                                format!("Default: {} · Local {:02}:{:02} · Scroll", dname, ck.local_hour, ck.local_minute)
-                            } else {
-                                format!("默认显示：{}  ·  本地 {:02}:{:02}  ·  滚轮翻页", dname, ck.local_hour, ck.local_minute)
-                            }
-                        } else if crate::i18n::is_english() {
-                            format!("Default: {} · Local {:02}:{:02}", dname, ck.local_hour, ck.local_minute)
+                        let scroll_suf = if ck.world_clocks.len() > 3 { crate::i18n::pick("  ·  滚轮翻页", " · Scroll") } else { "" };
+                        if crate::i18n::is_english() {
+                            format!("Default: {dname} · Local {:02}:{:02}{scroll_suf}", ck.local_hour, ck.local_minute)
                         } else {
-                            format!("默认显示：{}  ·  本地 {:02}:{:02}", dname, ck.local_hour, ck.local_minute)
+                            format!("默认显示：{dname}  ·  本地 {:02}:{:02}{scroll_suf}", ck.local_hour, ck.local_minute)
                         }
                     } else if crate::i18n::is_english() {
                         format!("Local {:02}:{:02}:{:02} · Tap ★ to pin", ck.local_hour, ck.local_minute, ck.local_second)
                     } else {
                         format!("本地时间  {:02}:{:02}:{:02}  ·  点★设默认", ck.local_hour, ck.local_minute, ck.local_second)
                     };
-                    self.draw_direct_text(
-                        dc,
-                        &local_str,
-                        &self.fmt_exp_tiny_left,
-                        Rect { x: body_x + 2.0, y: body_y, w: body_w - 68.0, h: 18.0 },
-                        brush,
-                        muted,
-                    );
+                    self.draw_direct_text(dc, &local_str, &self.fmt_exp_tiny_left, Rect { x: body_x + 2.0, y: body_y, w: body_w - 68.0, h: 18.0 }, brush, muted);
                 }
                 let add_r = Rect { x: body_x + body_w - 58.0, y: body_y, w: 58.0, h: 18.0 };
                 fill_pill(add_r, 6.0, if hover == ClockHit::ToggleCityPicker { row_hover } else { row_bg });
@@ -7736,80 +7701,31 @@ impl WidgetRenderer {
 
                 let list_y = body_y + 22.0;
                 if city_picker_open {
-                    let cols = 3usize;
-                    let visible_rows = 3usize;
-                    let total_matching = WORLD_CITY_CATALOG
-                        .iter()
-                        .filter(|c| city_region.matches(c.region))
-                        .count();
+                    let (cols, visible_rows, col_gap, row_gap, cell_h) = (3usize, 3usize, 6.0f32, 3.5f32, 26.5f32);
+                    let total_matching = WORLD_CITY_CATALOG.iter().filter(|c| city_region.matches(c.region)).count();
                     let total_rows = total_matching.div_ceil(cols);
                     layout.max_scroll = total_rows.saturating_sub(visible_rows);
                     let start_row = scroll.min(layout.max_scroll);
-                    let col_gap = 6.0;
-                    let row_gap = 3.5;
                     let cell_w = (body_w - col_gap * 2.0) / 3.0;
-                    let cell_h = 26.5;
-                    let mut iter = WORLD_CITY_CATALOG
-                        .iter()
-                        .filter(|c| city_region.matches(c.region))
-                        .skip(start_row * cols);
+                    let mut iter = WORLD_CITY_CATALOG.iter().filter(|c| city_region.matches(c.region)).skip(start_row * cols);
                     for vr in 0..visible_rows {
                         for c_idx in 0..cols {
                             let Some(city) = iter.next() else { break };
-                            let cr = Rect {
-                                x: body_x + c_idx as f32 * (cell_w + col_gap),
-                                y: list_y + vr as f32 * (cell_h + row_gap),
-                                w: cell_w,
-                                h: cell_h,
-                            };
-                            let added = cfg.clock_world_cities.iter().any(|id| id == city.id);
-                            let hit = ClockHit::AddCity(city.id);
-                            let bg = if added {
-                                Self::clock_accent_color(ClockCompactAccent::Countdown, is_dark, 0.16 * alpha)
-                            } else if hover == hit {
-                                row_hover
-                            } else {
-                                row_bg
-                            };
-                            fill_pill(cr, 8.0, bg);
-                            let cname = city.display_name();
-                            let label = if added {
-                                format!("✓ {cname}")
-                            } else {
-                                cname.to_string()
-                            };
+                            let cr = Rect { x: body_x + c_idx as f32 * (cell_w + col_gap), y: list_y + vr as f32 * (cell_h + row_gap), w: cell_w, h: cell_h };
+                            let (added, hit) = (cfg.clock_world_cities.iter().any(|id| id == city.id), ClockHit::AddCity(city.id));
+                            fill_pill(cr, 8.0, if added { Self::clock_accent_color(ClockCompactAccent::Countdown, is_dark, 0.16 * alpha) } else if hover == hit { row_hover } else { row_bg });
+                            let label = if added { format!("✓ {}", city.display_name()) } else { city.display_name().to_string() };
                             self.draw_direct_text(dc, &label, &self.fmt_clock_btn, cr, brush, if added { amber } else { fg });
                             layout.zones.push((hit, cr));
                         }
                     }
-                    let footer_y = list_y + visible_rows as f32 * (cell_h + row_gap);
-                    let total_pages = total_rows.div_ceil(visible_rows).max(1);
-                    let cur_page = (start_row / visible_rows + 1).min(total_pages);
+                    let (total_pages, cur_page) = (total_rows.div_ceil(visible_rows).max(1), (start_row / visible_rows + 1).min(total_rows.div_ceil(visible_rows).max(1)));
                     let foot = if crate::i18n::is_english() {
-                        format!(
-                            "{} · {} cities · {}/{} · Scroll (more search in Settings)",
-                            crate::i18n::tr(city_region.label_zh()),
-                            total_matching,
-                            cur_page,
-                            total_pages
-                        )
+                        format!("{} · {total_matching} cities · {cur_page}/{total_pages} · Scroll (search in Settings)", crate::i18n::tr(city_region.label_zh()))
                     } else {
-                        format!(
-                            "{} · 共{}城 · 第{}/{}页 · 滚轮翻页（设置页可搜索）",
-                            city_region.label_zh(),
-                            total_matching,
-                            cur_page,
-                            total_pages
-                        )
+                        format!("{} · 共{total_matching}城 · 第{cur_page}/{total_pages}页 · 滚轮翻页（设置页可搜索）", city_region.label_zh())
                     };
-                    self.draw_direct_text(
-                        dc,
-                        &foot,
-                        &self.fmt_exp_tiny_center,
-                        Rect { x: body_x, y: footer_y, w: body_w, h: 13.0 },
-                        brush,
-                        muted,
-                    );
+                    self.draw_direct_text(dc, &foot, &self.fmt_exp_tiny_center, Rect { x: body_x, y: list_y + visible_rows as f32 * (cell_h + row_gap), w: body_w, h: 13.0 }, brush, muted);
                 } else if ck.world_clocks.is_empty() {
                     self.draw_direct_text(
                         dc,
@@ -7947,41 +7863,20 @@ impl WidgetRenderer {
                         layout.zones.push((hit, r));
                     }
 
-                    let mid_gap = 5.0;
-                    let half_w = (rw - mid_gap) * 0.5;
-                    let lbl_r = Rect { x: rx, y: body_y + 38.0, w: half_w, h: 26.0 };
-                    let tone_r = Rect { x: rx + half_w + mid_gap, y: body_y + 38.0, w: half_w, h: 26.0 };
-                    fill_pill(lbl_r, 8.0, if hover == ClockHit::AlarmEdNextLabel { row_hover } else { row_bg });
-                    let lbl_txt = if crate::i18n::is_english() {
-                        let l = if ed.label.is_empty() { crate::i18n::tr("Alarm") } else { crate::i18n::tr(ed.label.as_str()) };
-                        format!("Tag: {l}")
-                    } else {
-                        format!("标签：{}", if ed.label.is_empty() { "闹钟" } else { ed.label.as_str() })
-                    };
-                    self.draw_direct_text(dc, &lbl_txt, &self.fmt_clock_btn, lbl_r, brush, fg);
-                    layout.zones.push((ClockHit::AlarmEdNextLabel, lbl_r));
-
-                    fill_pill(tone_r, 8.0, if hover == ClockHit::AlarmEdNextRingtone { row_hover } else { row_bg });
-                    let tone_txt = if crate::i18n::is_english() {
-                        match ed.ringtone {
-                            None => "Tone: Default".to_string(),
-                            Some(rt) => format!("Tone: {}", crate::i18n::tr(rt.label_zh())),
-                        }
-                    } else {
-                        match ed.ringtone {
-                            None => "铃声：默认".to_string(),
-                            Some(rt) => format!("铃声：{}", rt.label_zh()),
-                        }
-                    };
-                    self.draw_direct_text(
-                        dc,
-                        &tone_txt,
-                        &self.fmt_clock_btn,
-                        tone_r,
-                        brush,
-                        if ed.ringtone.is_some() { amber } else { fg },
-                    );
-                    layout.zones.push((ClockHit::AlarmEdNextRingtone, tone_r));
+                    let half_w = (rw - 5.0) * 0.5;
+                    let (lbl_r, tone_r) = (Rect { x: rx, y: body_y + 38.0, w: half_w, h: 26.0 }, Rect { x: rx + half_w + 5.0, y: body_y + 38.0, w: half_w, h: 26.0 });
+                    let tag_val = if ed.label.is_empty() { "闹钟" } else { ed.label.as_str() };
+                    let lbl_txt = format!("{}{}", crate::i18n::pick("标签：", "Tag: "), crate::i18n::tr(tag_val));
+                    let tone_val = ed.ringtone.map_or("默认", |rt| rt.label_zh());
+                    let tone_txt = format!("{}{}", crate::i18n::pick("铃声：", "Tone: "), crate::i18n::tr(tone_val));
+                    for (r, hit, txt, col) in [
+                        (lbl_r, ClockHit::AlarmEdNextLabel, lbl_txt, fg),
+                        (tone_r, ClockHit::AlarmEdNextRingtone, tone_txt, if ed.ringtone.is_some() { amber } else { fg }),
+                    ] {
+                        fill_pill(r, 8.0, if hover == hit { row_hover } else { row_bg });
+                        self.draw_direct_text(dc, &txt, &self.fmt_clock_btn, r, brush, col);
+                        layout.zones.push((hit, r));
+                    }
 
                     let act_y = body_y + body_h - 32.0;
                     let act_h = 28.0;

@@ -903,6 +903,7 @@ impl IslandWindow {
         self.toast_expires_at = Some(now + Duration::from_secs(5));
         self.expanded = false;
         self.expand_hover_bridge = None;
+        crate::alarm_audio::stop_preview_sound();
         self.dirty = true;
     }
 
@@ -937,6 +938,10 @@ impl IslandWindow {
 
     fn dispatch_due_clock_alerts(&mut self, cfg: &AppConfig) {
         if !cfg.clock_widget_enabled {
+            if self.widget_monitor.snapshot().clock.ringing_title.is_some() {
+                self.widget_monitor.clock_service_mut().stop_ringing();
+                crate::alarm_audio::stop_alarm_sound();
+            }
             return;
         }
         if let Some(cmd) = self.widget_monitor.take_clock_sound_cmd() {
@@ -1024,6 +1029,7 @@ impl IslandWindow {
         }
         self.expanded = false;
         self.expand_hover_bridge = None;
+        crate::alarm_audio::stop_preview_sound();
         self.dirty = true;
     }
 
@@ -1339,6 +1345,7 @@ impl IslandWindow {
                 self.expand_hover_bridge = self.current_pill_screen_rect();
                 self.collapse_cursor_anchor = None;
             } else {
+                crate::alarm_audio::stop_preview_sound();
                 self.expand_hover_bridge = None;
                 let mut pt = POINT::default();
                 if unsafe { GetCursorPos(&mut pt).is_ok() } {
@@ -2799,12 +2806,20 @@ impl IslandWindow {
                                 Some(rt) => AlarmRingtone::ALL.get(rt.to_index() + 1).copied(),
                             };
                             if cfg.clock_alarm_sound {
-                                crate::alarm_audio::play_alarm_sound(
-                                    ed.ringtone.unwrap_or(cfg.clock_alarm_ringtone),
-                                    &cfg.clock_alarm_custom_path,
-                                    cfg.clock_alarm_volume_percent,
-                                    false,
-                                );
+                                let target_rt = ed.ringtone.unwrap_or(cfg.clock_alarm_ringtone);
+                                let custom_ok = target_rt != AlarmRingtone::Custom
+                                    || (!cfg.clock_alarm_custom_path.is_empty()
+                                        && std::path::Path::new(&cfg.clock_alarm_custom_path).is_file());
+                                if custom_ok {
+                                    crate::alarm_audio::play_alarm_sound(
+                                        target_rt,
+                                        &cfg.clock_alarm_custom_path,
+                                        cfg.clock_alarm_volume_percent,
+                                        false,
+                                    );
+                                } else {
+                                    crate::alarm_audio::stop_preview_sound();
+                                }
                             }
                             self.dirty = true;
                         }

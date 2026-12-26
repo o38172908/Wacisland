@@ -819,7 +819,7 @@ impl AppConfig {
         };
         self.lyrics_offset_secs = if offset.abs() < 0.05 { 0.0 } else { offset };
         if self.game_mode_processes.chars().count() > 512 { self.game_mode_processes = self.game_mode_processes.chars().take(512).collect(); }
-        self.clock_alarm_custom_path = self.clock_alarm_custom_path.trim().to_string();
+        self.clock_alarm_custom_path = self.clock_alarm_custom_path.trim().chars().take(1024).collect();
         self.clock_alarm_volume_percent = self
             .clock_alarm_volume_percent
             .clamp(ALARM_VOLUME_MIN, ALARM_VOLUME_MAX);
@@ -827,8 +827,9 @@ impl AppConfig {
         self.clock_pomo_short_break_min = self.clock_pomo_short_break_min.clamp(1, 30);
         self.clock_pomo_long_break_min = self.clock_pomo_long_break_min.clamp(5, 60);
         self.ai_quota_refresh_secs = self.ai_quota_refresh_secs.clamp(30, 300);
+        let mut seen_cities = std::collections::HashSet::new();
         self.clock_world_cities
-            .retain(|id| crate::clock::find_world_city(id).is_some());
+            .retain(|id| crate::clock::find_world_city(id).is_some() && seen_cities.insert(id.clone()));
         if !self.clock_default_city.is_empty()
             && !self.clock_world_cities.iter().any(|c| c == &self.clock_default_city)
         {

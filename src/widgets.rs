@@ -7664,9 +7664,14 @@ impl WidgetRenderer {
                     None
                 };
                 if city_picker_open {
-                    let reg_w = (((body_w - 62.0).max(180.0) - 15.0) / 6.0).floor().max(26.0);
+                    let avail_w = (body_w - 62.0).max(180.0) - 15.0;
+                    let weights: [f32; 6] = if crate::i18n::is_english() { [3.2, 4.0, 5.4, 6.8, 6.0, 5.0] } else { [2.0, 2.0, 2.0, 2.0, 2.8, 2.0] };
+                    let w_sum: f32 = weights.iter().sum();
+                    let mut rx = body_x;
                     for (ri, reg) in WorldRegion::ALL.iter().copied().enumerate() {
-                        let rr = Rect { x: body_x + ri as f32 * (reg_w + 3.0), y: body_y, w: reg_w, h: 18.0 };
+                        let rw = (avail_w * (weights[ri] / w_sum)).floor().max(24.0);
+                        let rr = Rect { x: rx, y: body_y, w: rw, h: 18.0 };
+                        rx += rw + 3.0;
                         let (rhit, sel) = (ClockHit::SelectCityRegion(reg), reg == city_region);
                         fill_pill(rr, 6.0, if sel { Self::clock_accent_color(ClockCompactAccent::Countdown, is_dark, 0.22 * alpha) } else if hover == rhit { row_hover } else { row_bg });
                         self.draw_direct_text(dc, reg.label_zh(), &self.fmt_clock_chip, rr, brush, if sel { amber } else { sec });
@@ -7719,7 +7724,12 @@ impl WidgetRenderer {
                             layout.zones.push((hit, cr));
                         }
                     }
-                    let (total_pages, cur_page) = (total_rows.div_ceil(visible_rows).max(1), (start_row / visible_rows + 1).min(total_rows.div_ceil(visible_rows).max(1)));
+                    let total_pages = total_rows.div_ceil(visible_rows).max(1);
+                    let cur_page = if start_row >= layout.max_scroll && layout.max_scroll > 0 {
+                        total_pages
+                    } else {
+                        (start_row / visible_rows + 1).min(total_pages)
+                    };
                     let foot = if crate::i18n::is_english() {
                         format!("{} · {total_matching} cities · {cur_page}/{total_pages} · Scroll (search in Settings)", crate::i18n::tr(city_region.label_zh()))
                     } else {
@@ -7948,7 +7958,7 @@ impl WidgetRenderer {
                             let s_col = if alarm.enabled { sec } else { muted };
                             let t_str = alarm.time_text();
                             self.draw_direct_text(dc, &t_str, &self.fmt_exp_hdr_bold, Rect { x: rr.x + 10.0, y: rr.y, w: 54.0, h: rr.h }, brush, t_col);
-                            let base_lbl = if alarm.label.trim().is_empty() { "闹钟" } else { alarm.label.as_str() };
+                            let base_lbl = crate::i18n::tr(if alarm.label.trim().is_empty() { "闹钟" } else { alarm.label.as_str() });
                             let meta = match alarm.ringtone {
                                 Some(rt) => format!("{} · {} · {}", base_lbl, alarm.repeat_summary(), crate::i18n::tr(rt.label_zh())),
                                 None => format!("{} · {}", base_lbl, alarm.repeat_summary()),
@@ -11800,7 +11810,14 @@ mod tests {
 
         for narrow_pill in [pill, Rect { x: 10.0, y: 10.0, w: 360.0, h: 174.0 }] {
             let narrow_gear = Rect { x: narrow_pill.x + narrow_pill.w - 40.0, y: narrow_pill.y + 8.0, w: 32.0, h: 32.0 };
-            for tab in ClockTab::ALL {
+            for (tab, picker, ed_opt) in [
+                (ClockTab::WorldClock, false, None),
+                (ClockTab::WorldClock, true, None),
+                (ClockTab::Alarm, false, None),
+                (ClockTab::Alarm, false, Some(&editor)),
+                (ClockTab::Stopwatch, false, None),
+                (ClockTab::Timer, false, None),
+            ] {
                 let mut lay = ClockCardLayout::default();
                 let mut s_hr = snap.clone();
                 s_hr.clock.timer_total_ms = 5400 * 1000;
@@ -11810,7 +11827,7 @@ mod tests {
                     dc.BeginDraw();
                     dc.Clear(Some(&rgba(0.92, 0.94, 0.96, 1.0)));
                 }
-                wr.draw_expanded_clock(&dc, &brush, &cfg, &s_hr.clock, narrow_pill, false, 1.0, tab, 0, false, WorldRegion::All, None, ClockHit::None, &mut lay);
+                wr.draw_expanded_clock(&dc, &brush, &cfg, &s_hr.clock, narrow_pill, false, 1.0, tab, 0, picker, WorldRegion::All, ed_opt, ClockHit::None, &mut lay);
                 unsafe { dc.EndDraw(None, None).expect("EndDraw narrow"); }
                 for &(hit, r) in &lay.zones {
                     assert!(r.x >= narrow_pill.x + 12.0 - 0.5 && r.x + r.w <= narrow_pill.x + narrow_pill.w - 12.0 + 0.5, "narrow {:?} out of X bounds: {:?}", hit, r);

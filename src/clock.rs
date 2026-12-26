@@ -113,7 +113,7 @@ impl WorldRegion {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DstRule { None, Us, Eu, Au, Nz, Egypt, Israel, Chile }
+pub enum DstRule { None, Us, Eu, Au, Nz, Egypt, Israel, Chile, Lebanon, Cuba }
 
 #[derive(Debug, Clone, Copy)]
 pub struct WorldCityDef {
@@ -148,7 +148,7 @@ pub const WORLD_CITY_CATALOG: &[WorldCityDef] = &[
     city!("beijing", "北京", "Beijing", "中国", "China", Asia, 480, None, "bj peking cn"),
     city!("shanghai", "上海", "Shanghai", "中国", "China", Asia, 480, None, "sh cn"),
     city!("hong_kong", "香港", "Hong Kong", "中国香港", "Hong Kong", Asia, 480, None, "hk xianggang"),
-    city!("taipei", "台北", "Taipei", "中国台湾", "Taiwan", Asia, 480, None, "tp tw 台北 台灣"),
+    city!("taipei", "台北", "Taipei", "中国台湾", "Taiwan", Asia, 480, None, "tp tpe tw 臺北 台灣"),
     city!("tokyo", "东京", "Tokyo", "日本", "Japan", Asia, 540, None, "tyo jp riben"),
     city!("seoul", "首尔", "Seoul", "韩国", "South Korea", Asia, 540, None, "sel kr hanguo 汉城"),
     city!("singapore", "新加坡", "Singapore", "新加坡", "Singapore", Asia, 480, None, "sg sin"),
@@ -193,7 +193,7 @@ pub const WORLD_CITY_CATALOG: &[WorldCityDef] = &[
     city!("kyoto", "京都", "Kyoto", "日本", "Japan", Asia, 540, None, "jp"),
     city!("sapporo", "札幌", "Sapporo", "日本", "Japan", Asia, 540, None, "cts hokkaido jp"),
     city!("fukuoka", "福冈", "Fukuoka", "日本", "Japan", Asia, 540, None, "fuk jp"),
-    city!("naha", "那霸", "Naha", "日本冲绳", "Japan", Asia, 540, None, "oka okinawa 冲绳"),
+    city!("naha", "那霸", "Naha", "日本冲绳", "Japan (Okinawa)", Asia, 540, None, "oka okinawa 冲绳"),
     city!("busan", "釜山", "Busan", "韩国", "South Korea", Asia, 540, None, "pus kr"),
     city!("pyongyang", "平壤", "Pyongyang", "朝鲜", "North Korea", Asia, 540, None, "fnj kp"),
     city!("ulaanbaatar", "乌兰巴托", "Ulaanbaatar", "蒙古", "Mongolia", Asia, 480, None, "uln mn"),
@@ -229,7 +229,7 @@ pub const WORLD_CITY_CATALOG: &[WorldCityDef] = &[
     city!("tehran", "德黑兰", "Tehran", "伊朗", "Iran", Asia, 210, None, "thr ir"),
     city!("baghdad", "巴格达", "Baghdad", "伊拉克", "Iraq", Asia, 180, None, "bgw iq"),
     city!("amman", "安曼", "Amman", "约旦", "Jordan", Asia, 180, None, "amm jo"),
-    city!("beirut", "贝鲁特", "Beirut", "黎巴嫩", "Lebanon", Asia, 120, Eu, "bey lb"),
+    city!("beirut", "贝鲁特", "Beirut", "黎巴嫩", "Lebanon", Asia, 120, Lebanon, "bey lb"),
     city!("jerusalem", "耶路撒冷", "Jerusalem", "以色列", "Israel", Asia, 120, Israel, "jrs il"),
     city!("tel_aviv", "特拉维夫", "Tel Aviv", "以色列", "Israel", Asia, 120, Israel, "tlv il"),
     city!("istanbul", "伊斯坦布尔", "Istanbul", "土耳其", "Turkey", Asia, 180, None, "ist tr 伊斯坦堡"),
@@ -281,7 +281,8 @@ pub const WORLD_CITY_CATALOG: &[WorldCityDef] = &[
     city!("kyiv", "基辅", "Kyiv", "乌克兰", "Ukraine", Europe, 120, Eu, "iev kiev ua"),
     city!("minsk", "明斯克", "Minsk", "白俄罗斯", "Belarus", Europe, 180, None, "msq by"),
     city!("saint_petersburg", "圣彼得堡", "Saint Petersburg", "俄罗斯", "Russia", Europe, 180, None, "led spb ru"),
-    city!("yekaterinburg", "叶卡捷琳堡", "Yekaterinburg", "俄罗斯", "Russia", Europe, 300, None, "svx ru"),
+    // ── 俄罗斯亚洲区（按地理分入亚洲） ──
+    city!("yekaterinburg", "叶卡捷琳堡", "Yekaterinburg", "俄罗斯", "Russia", Asia, 300, None, "svx ru"),
     city!("novosibirsk", "新西伯利亚", "Novosibirsk", "俄罗斯", "Russia", Asia, 420, None, "ovb ru"),
     city!("vladivostok", "海参崴", "Vladivostok", "俄罗斯", "Russia", Asia, 600, None, "vvo ru 符拉迪沃斯托克"),
 
@@ -313,7 +314,7 @@ pub const WORLD_CITY_CATALOG: &[WorldCityDef] = &[
     city!("mexico_city", "墨西哥城", "Mexico City", "墨西哥", "Mexico", Americas, -360, None, "mex cdmx mx"),
     city!("cancun", "坎昆", "Cancun", "墨西哥", "Mexico", Americas, -300, None, "cun mx"),
     city!("guadalajara", "瓜达拉哈拉", "Guadalajara", "墨西哥", "Mexico", Americas, -360, None, "gdl mx"),
-    city!("havana", "哈瓦那", "Havana", "古巴", "Cuba", Americas, -300, Us, "hav cu"),
+    city!("havana", "哈瓦那", "Havana", "古巴", "Cuba", Americas, -300, Cuba, "hav cu"),
     city!("panama_city", "巴拿马城", "Panama City", "巴拿马", "Panama", Americas, -300, None, "pty pa"),
     city!("san_juan", "圣胡安", "San Juan", "波多黎各", "Puerto Rico", Americas, -240, None, "sju pr"),
     city!("bogota", "波哥大", "Bogota", "哥伦比亚", "Colombia", Americas, -300, None, "bog co"),
@@ -344,6 +345,7 @@ pub const WORLD_CITY_CATALOG: &[WorldCityDef] = &[
     city!("accra", "阿克拉", "Accra", "加纳", "Ghana", Africa, 0, None, "acc gh"),
     city!("nairobi", "内罗毕", "Nairobi", "肯尼亚", "Kenya", Africa, 180, None, "nbo ke 奈洛比"),
     city!("addis_ababa", "亚的斯亚贝巴", "Addis Ababa", "埃塞俄比亚", "Ethiopia", Africa, 180, None, "add et 阿迪斯阿貝巴"),
+    // 注：静态规则不含摩洛哥每年斋月临时回拨至 UTC+0
     city!("casablanca", "卡萨布兰卡", "Casablanca", "摩洛哥", "Morocco", Africa, 60, None, "cmn ma"),
     city!("algiers", "阿尔及尔", "Algiers", "阿尔及利亚", "Algeria", Africa, 60, None, "alg dz"),
     city!("tunis", "突尼斯", "Tunis", "突尼斯", "Tunisia", Africa, 60, None, "tun tn"),
@@ -365,20 +367,42 @@ pub fn current_city_utc_offset_label(def: &WorldCityDef) -> String {
     format_utc_offset(def.current_offset_min(read_system_and_local_time().0))
 }
 
-/// 按地区与关键字检索城市，支持简/繁体中文、英文、国家、别名与 UTC 偏移（如 `+8`、`-5`）。
+fn normalize_utc_query(s: &str) -> String {
+    let Some(sign) = s.chars().next().filter(|&c| c == '+' || c == '-') else { return s.to_string() };
+    let rest = &s[1..];
+    if let Some((hs, ms)) = rest.split_once(':') {
+        if let (Ok(h), Ok(m)) = (hs.parse::<u32>(), ms.parse::<u32>()) {
+            if h <= 14 && m < 60 {
+                let sgn = if h == 0 && m == 0 { '+' } else { sign };
+                return if m == 0 { format!("{sgn}{h}") } else { format!("{sgn}{h}:{m:02}") };
+            }
+        }
+    } else if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(h) = rest.parse::<u32>() {
+            if h <= 14 { return format!("{}{h}", if h == 0 { '+' } else { sign }); }
+        }
+    }
+    s.to_string()
+}
+
+/// 按地区与关键字检索城市，支持简/繁体中文、英文、国家、多词/繁体别名与当前/标准 UTC 偏移（如 `+08`、`-4:00`）。
 pub fn search_world_cities(query: &str, region: WorldRegion, limit: usize) -> Vec<&'static WorldCityDef> {
+    search_world_cities_at(query, region, limit, read_system_and_local_time().0)
+}
+
+fn search_world_cities_at(query: &str, region: WorldRegion, limit: usize, utc_st: SYSTEMTIME) -> Vec<&'static WorldCityDef> {
     let q = query.trim();
     if q.is_empty() {
         return WORLD_CITY_CATALOG.iter().filter(|c| region.matches(c.region)).take(limit).collect();
     }
     let ql = q.to_ascii_lowercase();
-    let q_utc = ql.strip_prefix("utc").or_else(|| ql.strip_prefix("gmt")).unwrap_or(&ql).trim();
+    let q_utc = normalize_utc_query(ql.strip_prefix("utc").or_else(|| ql.strip_prefix("gmt")).unwrap_or(&ql).trim());
     let mut scored: Vec<(u8, usize, &'static WorldCityDef)> = WORLD_CITY_CATALOG
         .iter()
         .enumerate()
         .filter(|(_, c)| region.matches(c.region))
         .filter_map(|(i, c)| {
-            let r = match_city_rank(c, q, &ql, q_utc);
+            let r = match_city_rank(c, q, &ql, &q_utc, utc_st);
             (r > 0).then_some((r, i, c))
         })
         .collect();
@@ -386,23 +410,27 @@ pub fn search_world_cities(query: &str, region: WorldRegion, limit: usize) -> Ve
     scored.into_iter().take(limit).map(|(_, _, c)| c).collect()
 }
 
-fn match_city_rank(c: &WorldCityDef, q: &str, ql: &str, q_utc: &str) -> u8 {
+fn match_city_rank(c: &WorldCityDef, q: &str, ql: &str, q_utc: &str, utc_st: SYSTEMTIME) -> u8 {
     let (en, trad) = (c.name_en.to_ascii_lowercase(), crate::i18n::to_zh_tw(c.name_zh));
     if c.name_zh == q || trad.as_ref() == q || en == ql || c.id == ql { return 100; }
     if c.name_zh.starts_with(q) || trad.starts_with(q) || en.starts_with(ql) { return 85; }
     if c.name_zh.contains(q) || trad.contains(q) || en.contains(ql) { return 70; }
     for tok in c.aliases.split_ascii_whitespace() {
-        if tok.eq_ignore_ascii_case(q) || tok == q { return 80; }
-        if tok.to_ascii_lowercase().starts_with(ql) || tok.contains(q) { return 62; }
+        let tt = crate::i18n::to_zh_tw(tok);
+        if tok.eq_ignore_ascii_case(q) || tok == q || tt.as_ref() == q { return 80; }
+        if tok.to_ascii_lowercase().starts_with(ql) || tok.contains(q) || tt.contains(q) { return 62; }
     }
+    if c.aliases.to_ascii_lowercase().contains(ql) || crate::i18n::to_zh_tw(c.aliases).contains(q) { return 66; }
     if c.country_zh.contains(q) || crate::i18n::to_zh_tw(c.country_zh).contains(q) || c.country_en.to_ascii_lowercase().contains(ql) {
         return 50;
     }
     if q_utc.starts_with(['+', '-']) {
-        let off = format_utc_offset(c.std_offset_min);
-        let tail = off.strip_prefix("UTC").unwrap_or(&off);
-        if tail == q_utc { return 45; }
-        if tail.starts_with(q_utc) { return 35; }
+        let cur = format_utc_offset(c.current_offset_min(utc_st));
+        let std_o = format_utc_offset(c.std_offset_min);
+        let (ct, st) = (cur.strip_prefix("UTC").unwrap_or(&cur), std_o.strip_prefix("UTC").unwrap_or(&std_o));
+        if ct == q_utc { return 48; }
+        if st == q_utc { return 45; }
+        if ct.starts_with(q_utc) || st.starts_with(q_utc) { return 35; }
     }
     0
 }
@@ -1426,10 +1454,13 @@ fn weekday_of_civil(y: i32, m: u32, d: u32) -> u32 {
     (days_from_civil(y, m, d) + 4).rem_euclid(7) as u32
 }
 
-fn nth_sunday_of_month(y: i32, m: u32, nth: u32) -> u32 {
+fn nth_weekday_of_month(y: i32, m: u32, target_wd: u32, nth: u32) -> u32 {
     let first_wd = weekday_of_civil(y, m, 1);
-    let first_sun = 1 + (7 - first_wd) % 7;
-    first_sun + (nth - 1) * 7
+    1 + (target_wd + 7 - first_wd) % 7 + (nth - 1) * 7
+}
+
+fn nth_sunday_of_month(y: i32, m: u32, nth: u32) -> u32 {
+    nth_weekday_of_month(y, m, 0, nth)
 }
 
 fn days_in_month(y: i32, m: u32) -> u32 {
@@ -1510,10 +1541,22 @@ fn is_dst_active_utc(rule: DstRule, std_offset_min: i32, utc_st: SYSTEMTIME) -> 
             utc_min_of_year >= start && utc_min_of_year < end
         }
         DstRule::Chile => {
-            // 南半球：9月首个周日 00:00 本地标准时 -> 4月首个周日 00:00 本地夏令时
-            let end = to_year_min(4, nth_sunday_of_month(y, 4, 1), 0) - i64::from(std_offset_min + 60);
-            let start = to_year_min(9, nth_sunday_of_month(y, 9, 1), 0) - i64::from(std_offset_min);
+            // 南半球：9月首个周六 24:00 本地标准时 -> 4月首个周六 24:00 本地夏令时
+            let end = to_year_min(4, nth_weekday_of_month(y, 4, 6, 1), 24) - i64::from(std_offset_min + 60);
+            let start = to_year_min(9, nth_weekday_of_month(y, 9, 6, 1), 24) - i64::from(std_offset_min);
             utc_min_of_year < end || utc_min_of_year >= start
+        }
+        DstRule::Lebanon => {
+            // 3月最后一个周日 00:00 本地标准时 -> 10月最后一个周日 00:00 本地夏令时
+            let start = to_year_min(3, last_sunday_of_month(y, 3), 0) - i64::from(std_offset_min);
+            let end = to_year_min(10, last_sunday_of_month(y, 10), 0) - i64::from(std_offset_min + 60);
+            utc_min_of_year >= start && utc_min_of_year < end
+        }
+        DstRule::Cuba => {
+            // 3月第二个周日 00:00 本地标准时 -> 11月第一个周日 01:00 本地夏令时
+            let start = to_year_min(3, nth_sunday_of_month(y, 3, 2), 0) - i64::from(std_offset_min);
+            let end = to_year_min(11, nth_sunday_of_month(y, 11, 1), 1) - i64::from(std_offset_min + 60);
+            utc_min_of_year >= start && utc_min_of_year < end
         }
     }
 }
@@ -1762,11 +1805,25 @@ mod tests {
         assert_eq!((ktm_e.hour, ktm_e.minute), (17, 45));
         assert_eq!(ktm_e.relative_text, "今天 -2小时15分");
 
-        // 智利南半球夏令时（1 月 UTC-3，7 月 UTC-4）
+        // 智利南半球夏令时（含 9/1、4/1 恰为周日的 2024/2029 边界：首个周六 24:00）
         let scl = find_world_city("santiago").unwrap();
-        let utc_jan = SYSTEMTIME { wYear: 2026, wMonth: 1, wDay: 15, wHour: 12, ..Default::default() };
-        assert_eq!(scl.current_offset_min(utc_jan), -180);
+        let st = |y, m, d, h| SYSTEMTIME { wYear: y, wMonth: m, wDay: d, wHour: h, ..Default::default() };
+        assert_eq!(scl.current_offset_min(st(2026, 1, 15, 12)), -180);
         assert_eq!(scl.current_offset_min(utc_summer), -240);
+        assert_eq!(scl.current_offset_min(st(2024, 9, 1, 12)), -240);
+        assert_eq!(scl.current_offset_min(st(2024, 9, 8, 5)), -180);
+        assert_eq!(scl.current_offset_min(st(2029, 4, 1, 12)), -180);
+        assert_eq!(scl.current_offset_min(st(2029, 4, 8, 4)), -240);
+
+        // 黎巴嫩与古巴专属切换时刻 + 多词/繁体别名/补零与夏令时 UTC 搜索
+        let bey = find_world_city("beirut").unwrap();
+        assert_eq!(bey.current_offset_min(st(2026, 3, 28, 22)), 180);
+        let hav = find_world_city("havana").unwrap();
+        assert_eq!(hav.current_offset_min(st(2026, 3, 8, 5)), -240);
+        assert_eq!(search_world_cities_at("silicon valley", WorldRegion::All, 5, utc_summer).first().map(|c| c.id), Some("san_jose"));
+        assert_eq!(search_world_cities_at("漢城", WorldRegion::Asia, 5, utc_summer).first().map(|c| c.id), Some("seoul"));
+        assert!(search_world_cities_at("+01:00", WorldRegion::Europe, 10, utc_summer).iter().any(|c| c.id == "london"));
+        assert!(search_world_cities_at("-04", WorldRegion::Americas, 10, utc_summer).iter().any(|c| c.id == "new_york"));
     }
 
     #[test]

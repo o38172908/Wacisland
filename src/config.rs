@@ -187,6 +187,27 @@ pub enum ToastSound {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToastEffect {
+    Off,
+    Comet,
+    Bubble,
+}
+
+fn deserialize_toast_effect<'de, D: Deserializer<'de>>(d: D) -> Result<ToastEffect, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Effect(ToastEffect),
+        Legacy(bool),
+    }
+    Ok(match Value::deserialize(d)? {
+        Value::Effect(e) => e,
+        Value::Legacy(true) => ToastEffect::Comet,
+        Value::Legacy(false) => ToastEffect::Off,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IslandPosition {
     Top,
     Bottom,
@@ -358,7 +379,8 @@ pub struct AppConfig {
     pub hide_from_capture: bool,
     pub auto_check_updates: bool,
     pub toast_enabled: bool,
-    pub toast_comet_border: bool,
+    #[serde(alias = "toast_comet_border", deserialize_with = "deserialize_toast_effect")]
+    pub toast_effect: ToastEffect,
     pub toast_attached_below: bool,
     pub toast_sound: ToastSound,
     pub toast_volume_percent: u32,
@@ -518,7 +540,7 @@ impl Default for AppConfig {
             hide_from_capture: false,
             auto_check_updates: true,
             toast_enabled: true,
-            toast_comet_border: true,
+            toast_effect: ToastEffect::Comet,
             toast_attached_below: false,
             toast_sound: ToastSound::Telegram,
             toast_volume_percent: 50,
@@ -632,6 +654,26 @@ impl AppConfig {
             self.side_idle_content == SideIdleContent::Xiaoyu
         } else {
             self.idle_content == IdleContent::Xiaoyu
+        }
+    }
+
+    pub fn toast_bubble_available(&self) -> bool {
+        !self.island_position.is_side() && self.toast_attached_below
+    }
+
+    pub fn displayed_toast_effect(&self) -> ToastEffect {
+        if self.toast_effect == ToastEffect::Bubble && !self.toast_bubble_available() {
+            ToastEffect::Off
+        } else {
+            self.toast_effect
+        }
+    }
+
+    pub fn effective_toast_effect(&self) -> ToastEffect {
+        if self.performance_mode || !self.toast_enabled {
+            ToastEffect::Off
+        } else {
+            self.displayed_toast_effect()
         }
     }
 
@@ -987,11 +1029,13 @@ mod tests {
         let path = dir.join("wacisland.json");
         let mut cfg = AppConfig::default();
         assert!(!cfg.toast_attached_below);
+        assert_eq!(cfg.toast_effect, ToastEffect::Comet);
         cfg.smtc_manual_source_ids = vec!["Player.A".into(), "Player.B".into()];
         for enabled in [false, true, false, true] {
             cfg.smtc_auto_select = enabled;
             cfg.toast_enabled = enabled;
             cfg.toast_attached_below = enabled;
+            cfg.toast_effect = if enabled { ToastEffect::Bubble } else { ToastEffect::Off };
             cfg.dual_line_lyrics = enabled;
             cfg.save_to(&path).unwrap();
             let mut loaded: AppConfig = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -999,11 +1043,27 @@ mod tests {
             assert_eq!(loaded.smtc_auto_select, enabled);
             assert_eq!(loaded.toast_enabled, enabled);
             assert_eq!(loaded.toast_attached_below, enabled);
+            assert_eq!(loaded.toast_effect, cfg.toast_effect);
             assert_eq!(loaded.dual_line_lyrics, enabled);
             assert_eq!(loaded.smtc_manual_source_ids, cfg.smtc_manual_source_ids);
             assert!(!path.with_extension(format!("json-{}.tmp", std::process::id())).exists());
             cfg = loaded;
         }
+        // 验证旧版 toast_comet_border 布尔配置平滑迁移与泡泡特效生效条件。
+        let legacy_on: AppConfig = serde_json::from_str(r#"{"toast_comet_border":true}"#).unwrap();
+        let legacy_off: AppConfig = serde_json::from_str(r#"{"toast_comet_border":false}"#).unwrap();
+        assert_eq!(legacy_on.toast_effect, ToastEffect::Comet);
+        assert_eq!(legacy_off.toast_effect, ToastEffect::Off);
+        let mut bubble_cfg = AppConfig::default();
+        bubble_cfg.toast_effect = ToastEffect::Bubble;
+        assert_eq!(bubble_cfg.effective_toast_effect(), ToastEffect::Off);
+        bubble_cfg.toast_attached_below = true;
+        assert_eq!(bubble_cfg.effective_toast_effect(), ToastEffect::Bubble);
+        bubble_cfg.island_position = IslandPosition::Left;
+        assert_eq!(bubble_cfg.effective_toast_effect(), ToastEffect::Off);
+        bubble_cfg.island_position = IslandPosition::Top;
+        bubble_cfg.performance_mode = true;
+        assert_eq!(bubble_cfg.effective_toast_effect(), ToastEffect::Off);
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
     }

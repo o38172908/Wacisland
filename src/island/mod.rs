@@ -2,6 +2,7 @@ pub(crate) mod bridge;
 mod region;
 pub mod renderer;
 pub(crate) mod side;
+mod toast_bubble;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,7 +35,7 @@ use crate::audio::SPECTRUM_BANDS;
 use crate::display::{resolve_target_monitor, DisplayInfo};
 use crate::config::{
     AppConfig, CollapseTrigger, ExpandTrigger, GlassMaterial, IdleContent, IslandPosition,
-    LyricTransition,
+    LyricTransition, ToastEffect,
 };
 use crate::gfx::backdrop::{CompositionHost, IslandCompositionSurface};
 use crate::gfx::liquid_glass::{BackdropUpdate, LiquidGlassEngine, LiquidGlassStyle};
@@ -62,6 +63,10 @@ use region::PillRegion;
 use side::{
     Side, SideShape, MINI_BLANK_EXPANDED_W, MINI_RADIUS, MINI_SIZE, SEAM_FILLET, SIDE_CANVAS_H,
     SIDE_CANVAS_W,
+};
+use toast_bubble::{
+    place_attached_bubble, ToastBubbleBurst, BUBBLE_ATTACH_GAP_DIP, BUBBLE_BURST_MARGIN_DIP,
+    BUBBLE_BURST_TOTAL_S, BUBBLE_POP_IN_DURATION_S, BUBBLE_PRE_POP_S,
 };
 
 pub const TIMER_CURSOR_POLL_ID: usize = 2;
@@ -525,6 +530,10 @@ pub struct IslandWindow {
     closing_toast: Option<ToastNotification>,
     closing_banner: Option<Banner>,
     toast_hover_paused_rem: Option<Duration>,
+    toast_effect: ToastEffect,
+    bubble_pop_in_at: Option<Instant>,
+    bubble_burst: Option<ToastBubbleBurst>,
+    bubble_burst_toast: Option<ToastNotification>,
 
     last_frame_at: Instant,
     trim_after: Option<Instant>,
@@ -828,6 +837,10 @@ impl IslandWindow {
                 closing_toast: None,
                 closing_banner: None,
                 toast_hover_paused_rem: None,
+                toast_effect: cfg.effective_toast_effect(),
+                bubble_pop_in_at: None,
+                bubble_burst: None,
+                bubble_burst_toast: None,
                 last_frame_at: now,
                 trim_after: None,
                 frame_timer_ms: 0,
@@ -925,11 +938,20 @@ impl IslandWindow {
         self.pressed_target = HitTarget::None;
         self.file_relay_drag_press = None;
         let now = Instant::now();
+        if let Some(burst) = self.bubble_burst.as_mut() {
+            burst.skip_pre_pop(now);
+        }
+        self.bubble_burst_toast = None;
         self.active_toast = Some(notif);
         self.closing_toast = None;
         self.toast_hover_paused_rem = None;
         self.toast_started_at = Some(now);
         self.toast_expires_at = Some(now + Duration::from_secs(5));
+        if self.uses_toast_bubble() {
+            self.bubble_pop_in_at = Some(now);
+        } else {
+            self.bubble_pop_in_at = None;
+        }
         self.expanded = false;
         self.expand_hover_bridge = None;
         self.dirty = true;
@@ -1025,8 +1047,13 @@ impl IslandWindow {
         self.hover_leave_at = None;
         if self.uses_attached_alerts() {
             // 非侧边模式且开启开关时改为下方附着悬挂，主横幅保持原状不淡出不改尺寸。
+            let now = Instant::now();
+            if let Some(burst) = self.bubble_burst.as_mut() {
+                burst.skip_pre_pop(now);
+            }
+            self.bubble_burst_toast = None;
             self.banner_min_width = minimum;
-            self.banner_expires_at = Some(Instant::now() + Duration::from_millis(banner.duration_ms()));
+            self.banner_expires_at = Some(now + Duration::from_millis(banner.duration_ms()));
             self.active_banner = Some(banner);
             self.closing_banner = None;
             self.pending_banner = None;
@@ -1074,6 +1101,19 @@ impl IslandWindow {
         !self.last_position.is_side() && self.toast_attached_below
     }
 
+    #[inline]
+    fn uses_toast_bubble(&self) -> bool {
+        self.uses_attached_alerts()
+            && self.toast_effect == ToastEffect::Bubble
+            && self.motion_enabled
+    }
+
+    fn clear_bubble_state(&mut self) {
+        self.bubble_pop_in_at = None;
+        self.bubble_burst = None;
+        self.bubble_burst_toast = None;
+    }
+
     fn has_live_attached(&self) -> bool {
         self.uses_attached_alerts()
             && (self.active_toast.is_some() || self.active_banner.is_some())
@@ -1087,7 +1127,28 @@ impl IslandWindow {
     pub fn dismiss_toast(&mut self) -> Option<ToastNotification> {
         let taken = self.active_toast.take();
         if let Some(ref notif) = taken {
-            if self.uses_attached_alerts()
+            if self.uses_toast_bubble()
+                && self.aux_progress.value > 0.08
+                && !self.has_live_attached()
+            {
+                self.clear_closing_attached();
+                self.bubble_pop_in_at = None;
+                self.aux_progress.set_target(0.0);
+                self.aux_progress.snap_to_target();
+                if let Some(shape) = self.renderer.layout.bridge_shape {
+                    let now = Instant::now();
+                    let seed = (notif.id as u32) ^ (self.created_at.elapsed().subsec_nanos());
+                    self.bubble_burst = Some(ToastBubbleBurst::new(
+                        shape.aux,
+                        shape.aux_r,
+                        shape.main,
+                        self.last_position == IslandPosition::Bottom,
+                        now,
+                        seed,
+                    ));
+                    self.bubble_burst_toast = Some(notif.clone());
+                }
+            } else if self.uses_attached_alerts()
                 && self.aux_progress.value > 0.04
                 && !self.has_live_attached()
             {
@@ -1122,6 +1183,7 @@ impl IslandWindow {
 
     fn has_attached_surface(&self) -> bool {
         self.has_live_attached()
+            || self.bubble_burst.is_some()
             || (self.uses_attached_alerts() && self.aux_progress.value > 0.015)
     }
 
@@ -1878,9 +1940,17 @@ impl IslandWindow {
             || self.lyric_countdown_visible()
             || (self.active_toast.is_some()
                 && self.motion_enabled
+                && self.toast_effect == ToastEffect::Comet
                 && self
                     .toast_started_at
                     .is_some_and(|s| s.elapsed().as_secs_f32() < 4.95))
+            || (self.uses_toast_bubble()
+                && self.active_banner.is_none()
+                && self.active_toast.is_some()
+                && self
+                    .bubble_pop_in_at
+                    .is_some_and(|s| s.elapsed().as_secs_f32() < BUBBLE_POP_IN_DURATION_S))
+            || self.bubble_burst.is_some()
             || (self.passthrough_fade - self.passthrough_target).abs() > 0.001
             || self
                 .xiaoyu
@@ -2008,6 +2078,7 @@ impl IslandWindow {
         pill: Rect,
         radius: f32,
         bridge: Option<BridgeShape>,
+        burst_rgn: Option<(Rect, f32, f32)>,
         material: GlassMaterial,
         side: Option<Side>,
         comet_margin_dip: f32,
@@ -2034,12 +2105,41 @@ impl IslandWindow {
                 w: b.aux.w * scale,
                 h: b.aux.h * scale,
             };
+            let extra_px = if bridge_unclipped_acrylic {
+                0.0
+            } else {
+                comet_margin_dip
+                    .max(burst_rgn.map_or(0.0, |(_, _, m)| m))
+                    * scale
+            };
             PillRegion::new(main_px, b.main_r * scale, base_pad).with_attached(
                 aux_px,
                 b.aux_r * scale,
                 b.bridge_k * scale,
                 base_pad,
-                comet_margin_dip * scale,
+                extra_px,
+            )
+        } else if let Some((burst_rect, burst_r, burst_margin)) =
+            burst_rgn.filter(|_| side.is_none() && !self.composition.uses_active_hwnd_acrylic(material))
+        {
+            let main_px = Rect {
+                x: pill.x * scale,
+                y: pill.y * scale,
+                w: pill.w * scale,
+                h: pill.h * scale,
+            };
+            let aux_px = Rect {
+                x: burst_rect.x * scale,
+                y: burst_rect.y * scale,
+                w: burst_rect.w * scale,
+                h: burst_rect.h * scale,
+            };
+            PillRegion::new(main_px, radius * scale, base_pad).with_attached(
+                aux_px,
+                burst_r * scale,
+                0.0,
+                base_pad,
+                burst_margin * scale,
             )
         } else {
             let padding = base_pad + if side.is_some() { 0.0 } else { comet_margin_dip * scale };
@@ -3206,6 +3306,7 @@ impl IslandWindow {
             self.bridge_outline = None;
             self.closing_toast = None;
             self.closing_banner = None;
+            self.clear_bubble_state();
             if let Some(rem) = self.toast_hover_paused_rem.take() {
                 if self.active_toast.is_some() && self.toast_expires_at.is_none() {
                     self.toast_expires_at = Some(Instant::now() + rem);
@@ -3226,6 +3327,7 @@ impl IslandWindow {
             self.bridge_outline = None;
             self.closing_toast = None;
             self.closing_banner = None;
+            self.clear_bubble_state();
             if let Some(rem) = self.toast_hover_paused_rem.take() {
                 if self.active_toast.is_some() && self.toast_expires_at.is_none() {
                     self.toast_expires_at = Some(Instant::now() + rem);
@@ -3255,6 +3357,22 @@ impl IslandWindow {
             self.dirty = true;
         }
         let attached_alerts = !side_mode && attached_pref;
+        let effective_toast_effect = cfg.effective_toast_effect();
+        if self.toast_effect != effective_toast_effect {
+            self.toast_effect = effective_toast_effect;
+            if effective_toast_effect != ToastEffect::Bubble {
+                self.clear_bubble_state();
+            } else if attached_alerts && self.active_toast.is_some() && self.active_banner.is_none() {
+                self.bubble_pop_in_at = self.toast_started_at;
+            }
+            self.dirty = true;
+        }
+        if !attached_alerts || !self.motion_enabled || effective_toast_effect != ToastEffect::Bubble {
+            if self.bubble_burst.is_some() || self.bubble_pop_in_at.is_some() {
+                self.clear_bubble_state();
+                self.dirty = true;
+            }
+        }
         self.refresh_fullscreen(cfg);
         self.sync_mouse_passthrough_style(self.effective_mouse_passthrough(cfg));
         self.apply_scale(gpu, cfg);
@@ -3825,6 +3943,20 @@ impl IslandWindow {
 
         // 计算下方附着通知/系统横幅的目标几何，不改变主横幅自身尺寸。
         let attached_has_live = attached_alerts && (self.active_banner.is_some() || self.active_toast.is_some());
+        let bubble_toast_live = attached_alerts
+            && effective_toast_effect == ToastEffect::Bubble
+            && self.motion_enabled
+            && self.active_banner.is_none()
+            && self.active_toast.is_some();
+        if let Some(burst) = self.bubble_burst {
+            if burst.is_finished(now) {
+                self.bubble_burst = None;
+                self.bubble_burst_toast = None;
+                self.dirty = true;
+            } else if burst.elapsed_s(now) >= BUBBLE_PRE_POP_S && self.bubble_burst_toast.is_some() {
+                self.bubble_burst_toast = None;
+            }
+        }
         let (aux_target_w, aux_target_h, aux_target_r) = if attached_alerts {
             let max_aux_w = (mon_w_dip * 0.80).max(260.0);
             if self.active_banner.is_some() {
@@ -3847,7 +3979,11 @@ impl IslandWindow {
             let was_closed = self.aux_progress.value <= 0.015 && self.aux_progress.target <= 0.5;
             if attached_has_live {
                 self.clear_closing_attached();
-                self.aux_progress.set_tuning(220.0, 0.14);
+                if bubble_toast_live {
+                    self.aux_progress.set_tuning(260.0, 0.24);
+                } else {
+                    self.aux_progress.set_tuning(220.0, 0.14);
+                }
                 self.aux_progress.set_target(1.0);
                 self.aux_width.set_target(aux_target_w);
                 self.aux_height.set_target(aux_target_h);
@@ -3932,8 +4068,7 @@ impl IslandWindow {
         self.dirty |= was_morph_active && !morph_active;
         let toast_comet_progress = if self.active_toast.is_some()
             && self.motion_enabled
-            && cfg.toast_comet_border
-            && !cfg.performance_mode
+            && effective_toast_effect == ToastEffect::Comet
         {
             self.toast_started_at.map(|started| {
                 let anim_dur = 5.0 - 0.050;
@@ -3943,6 +4078,16 @@ impl IslandWindow {
             None
         };
         let toast_comet_active = toast_comet_progress.is_some_and(|p| p < 1.0);
+        let bubble_pop_in_age_s = self
+            .bubble_pop_in_at
+            .map_or(BUBBLE_POP_IN_DURATION_S, |at| {
+                now.saturating_duration_since(at).as_secs_f32()
+            });
+        let bubble_pop_in_active =
+            bubble_toast_live && bubble_pop_in_age_s < BUBBLE_POP_IN_DURATION_S;
+        let bubble_burst_elapsed = self.bubble_burst.map(|b| b.elapsed_s(now));
+        let bubble_burst_active =
+            bubble_burst_elapsed.is_some_and(|e| e < BUBBLE_BURST_TOTAL_S);
         let clock_realtime_active = !side_mode
             && cfg.clock_widget_enabled
             && self.widget_monitor.is_clock_realtime_active(
@@ -3959,6 +4104,8 @@ impl IslandWindow {
             || self.xiaoyu.wants_high_refresh(!side_mode)
             || self.dragging_seek
             || toast_comet_active
+            || bubble_pop_in_active
+            || bubble_burst_active
             || clock_realtime_active;
         let weather_ready = {
             let ws = &self.widget_monitor.snapshot().weather;
@@ -4019,19 +4166,32 @@ impl IslandWindow {
                 || self.active_toast.is_some()
                 || self.closing_banner.is_some()
                 || self.closing_toast.is_some());
-        let aux_comet_pad = if toast_comet_active || self.active_toast.is_some() {
+        let aux_outer_pad = if toast_comet_active
+            || (effective_toast_effect == ToastEffect::Comet && self.active_toast.is_some())
+        {
             COMET_OUTER_MARGIN_DIP
+        } else if bubble_toast_live || bubble_burst_active {
+            BUBBLE_BURST_MARGIN_DIP
         } else {
             0.0
         };
-        let aux_active_geom = aux_visible || attached_has_live;
+        let aux_active_geom = aux_visible || attached_has_live || bubble_burst_active;
+        let burst_ref_h = self.bubble_burst.map_or(0.0, |b| b.origin_rect.h);
+        let burst_ref_w = self.bubble_burst.map_or(0.0, |b| b.origin_rect.w);
+        let aux_gap = if bubble_toast_live || bubble_burst_active {
+            BUBBLE_ATTACH_GAP_DIP
+        } else {
+            ATTACH_GAP_DIP
+        };
         let aux_extra_h = if aux_active_geom {
-            ATTACH_GAP_DIP + aux_target_h.max(self.aux_height.value) + aux_comet_pad
+            aux_gap
+                + aux_target_h.max(self.aux_height.value).max(burst_ref_h)
+                + aux_outer_pad
         } else {
             0.0
         };
         let aux_need_w = if aux_active_geom {
-            aux_target_w.max(self.aux_width.value) + aux_comet_pad * 2.0
+            aux_target_w.max(self.aux_width.value).max(burst_ref_w) + aux_outer_pad * 2.0
         } else {
             0.0
         };
@@ -4099,6 +4259,7 @@ impl IslandWindow {
             && self.active_toast.is_none()
             && self.active_banner.is_none()
             && !aux_visible
+            && !bubble_burst_active
             && !self.xiaoyu.is_visible()
             && (self.canvas_w_dip > base_w || (!side_mode && self.canvas_h_dip > base_h))
             && target_w <= base_w - 40.0
@@ -4171,18 +4332,39 @@ impl IslandWindow {
             (self.canvas_w_dip, self.canvas_h_dip)
         };
         let pill = place_pill(cfg, canvas, w, h);
+        let pre_pop_info = if !aux_visible {
+            self.bubble_burst
+                .zip(bubble_burst_elapsed)
+                .and_then(|(b, e)| b.pre_pop_shape(e))
+        } else {
+            None
+        };
         let bridge_shape = if aux_visible {
             let bottom_anchor = cfg.island_position == IslandPosition::Bottom;
-            let (aux_rect, aux_r, bridge_k) = place_attached(
-                pill,
-                self.aux_width.value,
-                self.aux_height.value,
-                self.aux_radius.value,
-                self.aux_progress.value,
-                canvas.0,
-                canvas.1,
-                bottom_anchor,
-            );
+            let (aux_rect, aux_r, bridge_k) = if bubble_toast_live {
+                place_attached_bubble(
+                    pill,
+                    self.aux_width.value,
+                    self.aux_height.value,
+                    self.aux_radius.value,
+                    self.aux_progress.value,
+                    bubble_pop_in_age_s,
+                    canvas.0,
+                    canvas.1,
+                    bottom_anchor,
+                )
+            } else {
+                place_attached(
+                    pill,
+                    self.aux_width.value,
+                    self.aux_height.value,
+                    self.aux_radius.value,
+                    self.aux_progress.value,
+                    canvas.0,
+                    canvas.1,
+                    bottom_anchor,
+                )
+            };
             Some(BridgeShape {
                 main: pill,
                 main_r: corner_r,
@@ -4190,9 +4372,22 @@ impl IslandWindow {
                 aux_r,
                 bridge_k,
             })
+        } else if let Some((swollen_rect, swollen_r, _)) = pre_pop_info {
+            Some(BridgeShape {
+                main: pill,
+                main_r: corner_r,
+                aux: swollen_rect,
+                aux_r: swollen_r,
+                bridge_k: 0.0,
+            })
         } else {
             None
         };
+        let burst_rgn = self
+            .bubble_burst
+            .zip(bubble_burst_elapsed)
+            .filter(|(_, e)| *e >= BUBBLE_PRE_POP_S && *e < BUBBLE_BURST_TOTAL_S)
+            .map(|(b, _)| (b.origin_rect, b.origin_r, BUBBLE_BURST_MARGIN_DIP));
         let pixels = Rect {
             x: pill.x * scale,
             y: pill.y * scale,
@@ -4206,7 +4401,7 @@ impl IslandWindow {
         });
         let comet_on_attached =
             bridge_shape.is_some() && self.active_banner.is_none() && self.active_toast.is_some();
-        let allow_outer_overflow = !side_mode && toast_comet_active;
+        let allow_outer_overflow = !side_mode && (toast_comet_active || burst_rgn.is_some());
         if let Some(shape) = side_shape {
             self.bridge_outline = None;
             if self
@@ -4259,7 +4454,15 @@ impl IslandWindow {
         } else {
             0.0
         };
-        self.sync_window_rgn(pill, corner_r, bridge_shape, cfg.material, side, comet_margin_dip);
+        self.sync_window_rgn(
+            pill,
+            corner_r,
+            bridge_shape,
+            burst_rgn,
+            cfg.material,
+            side,
+            comet_margin_dip,
+        );
         self.sync_capture_exclusion(cfg);
         let capture_bounds = bridge_shape.map_or(pill, |b| b.union_bounds());
         let liquid_glass_prepass = if cfg.material == GlassMaterial::LiquidGlass {
@@ -4421,24 +4624,35 @@ impl IslandWindow {
             let weather_bg_hook: Option<&mut dyn FnMut(Rect) -> bool> = if use_weather_gpu_bg { Some(&mut bg_fn) } else { None };
 
             let attached_surface = bridge_shape.and_then(|shape| {
-                let content = if let Some(ref b) = self.active_banner {
-                    AttachedContent::Banner(b)
+                let (content, content_opacity, bubble_sheen) = if let Some(ref b) = self.active_banner {
+                    let t = ((self.aux_progress.value - 0.18) / 0.65).clamp(0.0, 1.0);
+                    (AttachedContent::Banner(b), t * t * (3.0 - 2.0 * t), None)
                 } else if let Some(ref n) = self.active_toast {
-                    AttachedContent::Toast(n)
+                    let t = ((self.aux_progress.value - 0.18) / 0.65).clamp(0.0, 1.0);
+                    let sheen = bubble_toast_live.then_some((bubble_pop_in_age_s, 0.0));
+                    (AttachedContent::Toast(n), t * t * (3.0 - 2.0 * t), sheen)
+                } else if let Some((_, _, pre_t)) = pre_pop_info {
+                    let n = self.bubble_burst_toast.as_ref()?;
+                    (
+                        AttachedContent::Toast(n),
+                        (1.0 - pre_t).clamp(0.0, 1.0),
+                        Some((BUBBLE_POP_IN_DURATION_S, pre_t)),
+                    )
                 } else if let Some(ref b) = self.closing_banner {
-                    AttachedContent::Banner(b)
+                    let t = ((self.aux_progress.value - 0.18) / 0.65).clamp(0.0, 1.0);
+                    (AttachedContent::Banner(b), t * t * (3.0 - 2.0 * t), None)
                 } else if let Some(ref n) = self.closing_toast {
-                    AttachedContent::Toast(n)
+                    let t = ((self.aux_progress.value - 0.18) / 0.65).clamp(0.0, 1.0);
+                    (AttachedContent::Toast(n), t * t * (3.0 - 2.0 * t), None)
                 } else {
                     return None;
                 };
-                let t = ((self.aux_progress.value - 0.18) / 0.65).clamp(0.0, 1.0);
-                let content_opacity = t * t * (3.0 - 2.0 * t);
                 Some(AttachedSurface {
                     shape,
                     geometry: self.bridge_outline.as_ref().map(|(_, g)| g),
                     content,
                     content_opacity,
+                    bubble_sheen,
                 })
             });
             let (inline_toast, inline_banner) = if !attached_alerts {
@@ -4512,6 +4726,10 @@ impl IslandWindow {
                 side_shape,
                 self.side_outline.as_ref().map(|(_, geometry)| geometry),
                 attached_surface,
+                self.bubble_burst
+                    .as_ref()
+                    .zip(bubble_burst_elapsed)
+                    .filter(|(_, e)| *e >= BUBBLE_PRE_POP_S && *e < BUBBLE_BURST_TOTAL_S),
                 liquid_glass_prepass,
                 self.motion_enabled,
                 weather_bg_hook,

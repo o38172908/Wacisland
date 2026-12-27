@@ -53,7 +53,8 @@ use crate::clipboard::{ClipboardExpandedStyle, ClipboardWidgetStyle};
 use crate::config::{
     AppConfig, AppLanguage, AutoHideAction, CollapseTrigger, ExpandTrigger, FullscreenBehavior, GlassMaterial, IdleContent, IdleTimeStyle,
     IslandPosition, LyricSource, LyricSourceMode, LyricTransition, SideIdleContent, ThemeMode,
-    ToastSound, WidgetExpandMode, ACRYLIC_BLUR_MAX, ACRYLIC_BLUR_MIN, ACRYLIC_BORDER_OPACITY_STEP,
+    ToastEffect, ToastSound, WidgetExpandMode, ACRYLIC_BLUR_MAX, ACRYLIC_BLUR_MIN,
+    ACRYLIC_BORDER_OPACITY_STEP,
     ACRYLIC_TINT_OPACITY_MAX, ACRYLIC_TINT_OPACITY_MIN, LIQUID_GLASS_BG_OPACITY_MAX,
     LIQUID_GLASS_BG_OPACITY_MIN, LIQUID_GLASS_MAGNIFY_MAX, LIQUID_GLASS_MAGNIFY_MIN,
     LIQUID_GLASS_REFRACTION_MAX, LIQUID_GLASS_REFRACTION_MIN, LIQUID_GLASS_SPECULAR_MAX,
@@ -139,6 +140,7 @@ pub enum DropdownKind {
     IdleTimeStyle,
     ToastSound,
     ToastVolume,
+    ToastEffect,
     IslandPosition,
     TargetMonitor,
     SmtcSession,
@@ -209,6 +211,7 @@ impl DropdownKind {
             ],
             Self::ToastSound => &["Telegram", "清脆", "柔和", "静音"],
             Self::ToastVolume => &["10%", "25%", "50%", "75%", "100%"],
+            Self::ToastEffect => &["无特效", "流光边框", "泡泡弹出"],
             Self::IslandPosition => &["顶部", "底部", "屏幕左边", "屏幕右边"],
             Self::TargetMonitor => &["跟随主显示器"],
             Self::SmtcSession => &["暂无活跃会话"],
@@ -357,6 +360,11 @@ impl DropdownKind {
                 75 => 3,
                 100 => 4,
                 _ => 2,
+            },
+            Self::ToastEffect => match cfg.displayed_toast_effect() {
+                ToastEffect::Off => 0,
+                ToastEffect::Comet => 1,
+                ToastEffect::Bubble => 2,
             },
             Self::IslandPosition => IslandPosition::OPTIONS
                 .iter()
@@ -625,6 +633,18 @@ impl DropdownKind {
                 if cfg.toast_volume_percent != v {
                     cfg.toast_volume_percent = v;
                     crate::toast::play_toast_sound(cfg.toast_sound, cfg.toast_volume_percent);
+                    return true;
+                }
+            }
+            Self::ToastEffect => {
+                let v = match idx {
+                    0 => ToastEffect::Off,
+                    1 => ToastEffect::Comet,
+                    2 if cfg.toast_bubble_available() => ToastEffect::Bubble,
+                    _ => return false,
+                };
+                if cfg.toast_effect != v {
+                    cfg.toast_effect = v;
                     return true;
                 }
             }
@@ -940,7 +960,7 @@ pub enum ResetField {
     Language,
     UiFont,
     ToastEnabled,
-    ToastCometBorder,
+    ToastEffect,
     ToastAttachedBelow,
     ToastSound,
     ToastVolume,
@@ -1041,8 +1061,8 @@ impl ResetField {
                     || cfg.ui_font_size_px != def.ui_font_size_px
             }
             Self::ToastEnabled => cfg.toast_enabled != def.toast_enabled,
-            Self::ToastCometBorder => {
-                !cfg.performance_mode && cfg.toast_comet_border != def.toast_comet_border
+            Self::ToastEffect => {
+                !cfg.performance_mode && cfg.displayed_toast_effect() != def.toast_effect
             }
             Self::ToastAttachedBelow => {
                 !cfg.island_position.is_side()
@@ -1243,9 +1263,9 @@ impl ResetField {
                 cfg.ui_font_size_px = def.ui_font_size_px;
             }
             Self::ToastEnabled => cfg.toast_enabled = def.toast_enabled,
-            Self::ToastCometBorder => {
+            Self::ToastEffect => {
                 if !cfg.performance_mode {
-                    cfg.toast_comet_border = def.toast_comet_border;
+                    cfg.toast_effect = def.toast_effect;
                 }
             }
             Self::ToastAttachedBelow => {
@@ -1450,7 +1470,6 @@ pub enum ControlId {
     ToggleAutoCheckUpdates,
     BtnCheckUpdates,
     ToggleToastEnabled,
-    ToggleToastCometBorder,
     ToggleToastAttachedBelow,
     TogglePerformanceMode,
     SliderBlur,
@@ -2512,17 +2531,6 @@ impl SettingsWindow {
                 logger::info(
                     "SETTINGS",
                     &format!("Toast notifications -> {}", cfg.toast_enabled),
-                );
-                SettingsAction::ConfigChanged
-            }
-            ControlId::ToggleToastCometBorder => {
-                if cfg.performance_mode {
-                    return SettingsAction::None;
-                }
-                cfg.toast_comet_border = !cfg.toast_comet_border;
-                logger::info(
-                    "SETTINGS",
-                    &format!("Toast comet border -> {}", cfg.toast_comet_border),
                 );
                 SettingsAction::ConfigChanged
             }
@@ -3727,6 +3735,12 @@ impl SettingsWindow {
                     } else {
                         &kind.options()[..5]
                     }
+                } else if kind == DropdownKind::ToastEffect {
+                    if cfg.toast_bubble_available() {
+                        &kind.options()[..3]
+                    } else {
+                        &kind.options()[..2]
+                    }
                 } else {
                     kind.options()
                 };
@@ -4193,46 +4207,6 @@ impl SettingsWindow {
                 next_row += 1.0;
             }
 
-            let tr_comet = Rect { x: card2.x, y: card2.y + row_h * next_row, w: card2.w, h: row_h };
-            let comet_sub = if cfg.performance_mode {
-                "性能模式下已自动关闭，关闭性能模式后可用"
-            } else {
-                "收到通知时在灵动岛边缘亮起一圈流光"
-            };
-            draw_setting_row_header(
-                &self.dc, &mut self.svg, tr_comet, IconKind::Sparkles,
-                "流光边框特效",
-                comet_sub,
-                theme, &self.fmt_row_title, &self.fmt_row_sub, 88.0,
-            );
-            let tt_comet = Rect {
-                x: tr_comet.x + tr_comet.w - 78.0,
-                y: tr_comet.y + (row_h - 20.0) * 0.5,
-                w: 38.0,
-                h: 20.0,
-            };
-            if cfg.performance_mode {
-                draw_toggle_disabled(&self.dc, tt_comet, theme);
-                let rb = Rect {
-                    x: tr_comet.x + tr_comet.w - 30.0,
-                    y: tr_comet.y + (tr_comet.h - 22.0) * 0.5,
-                    w: 22.0,
-                    h: 22.0,
-                };
-                draw_reset_icon_btn(&self.dc, &mut self.svg, rb, false, false, theme);
-            } else {
-                push_zone_clipped(&mut self.zones, ControlId::ToggleToastCometBorder, tt_comet);
-                draw_toggle(
-                    &self.dc,
-                    tt_comet,
-                    cfg.toast_comet_border,
-                    self.hovered == Some(ControlId::ToggleToastCometBorder),
-                    theme,
-                );
-                self.push_reset_btn_clipped(tr_comet, ResetField::ToastCometBorder, cfg, theme, view_top);
-            }
-            next_row += 1.0;
-
             let tr_attach = Rect { x: card2.x, y: card2.y + row_h * next_row, w: card2.w, h: row_h };
             let side_mode = cfg.island_position.is_side();
             let attach_sub = if side_mode {
@@ -4271,6 +4245,46 @@ impl SettingsWindow {
                     theme,
                 );
                 self.push_reset_btn_clipped(tr_attach, ResetField::ToastAttachedBelow, cfg, theme, view_top);
+            }
+            next_row += 1.0;
+
+            let tr_effect = Rect { x: card2.x, y: card2.y + row_h * next_row, w: card2.w, h: row_h };
+            let effect_sub = if cfg.performance_mode {
+                "性能模式下已自动关闭，关闭性能模式后可用"
+            } else if cfg.toast_bubble_available() {
+                "选择收到系统通知时的视觉特效样式"
+            } else {
+                "选择通知特效样式；开启下方弹出后可选泡泡弹出"
+            };
+            if cfg.performance_mode {
+                let eff_w = self.dropdown_width(DropdownKind::ToastEffect, (tr_effect.w * 0.46).min(310.0));
+                draw_setting_row_header(
+                    &self.dc, &mut self.svg, tr_effect, IconKind::Sparkles,
+                    "通知特效",
+                    effect_sub,
+                    theme, &self.fmt_row_title, &self.fmt_row_sub, eff_w + 46.0,
+                );
+                let dd_eff = Rect {
+                    x: tr_effect.x + tr_effect.w - 38.0 - eff_w,
+                    y: tr_effect.y + (row_h - 26.0) * 0.5,
+                    w: eff_w,
+                    h: 26.0,
+                };
+                draw_dropdown_disabled(&self.dc, &mut self.svg, dd_eff, "无特效", theme, &self.fmt_nav);
+                let rb = Rect {
+                    x: tr_effect.x + tr_effect.w - 30.0,
+                    y: tr_effect.y + (tr_effect.h - 22.0) * 0.5,
+                    w: 22.0,
+                    h: 22.0,
+                };
+                draw_reset_icon_btn(&self.dc, &mut self.svg, rb, false, false, theme);
+            } else {
+                self.draw_dropdown_row(
+                    tr_effect, IconKind::Sparkles, "通知特效", effect_sub,
+                    DropdownKind::ToastEffect,
+                    DropdownKind::ToastEffect.options()[DropdownKind::ToastEffect.selected_index(cfg)],
+                    Some(ResetField::ToastEffect), clip_bounds, cfg, theme,
+                );
             }
         }
 

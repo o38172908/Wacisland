@@ -38,6 +38,7 @@ use crate::xiaoyu::{XiaoyuChatWave, XiaoyuFrame, XiaoyuRenderer};
 
 use super::bridge::BridgeShape;
 use super::side::{Side, SideShape, MINI_MEDIA_H, MINI_SIZE};
+use super::toast_bubble::{draw_bubble_burst, draw_bubble_sheen, ToastBubbleBurst};
 use super::COMPACT_PILL_H;
 
 pub(super) enum AttachedContent<'a> {
@@ -50,6 +51,7 @@ pub(super) struct AttachedSurface<'a> {
     pub geometry: Option<&'a ID2D1Geometry>,
     pub content: AttachedContent<'a>,
     pub content_opacity: f32,
+    pub bubble_sheen: Option<(f32, f32)>,
 }
 
 pub const MIN_CANVAS_W_DIP: f32 = 760.0;
@@ -2445,6 +2447,7 @@ impl IslandRenderer {
         side_shape: Option<SideShape>,
         side_geometry: Option<&ID2D1Geometry>,
         attached: Option<AttachedSurface<'_>>,
+        bubble_burst: Option<(&ToastBubbleBurst, f32)>,
         liquid_glass_prepass: bool,
         motion_enabled: bool,
         weather_bg_hook: Option<&mut dyn FnMut(Rect) -> bool>,
@@ -2469,7 +2472,7 @@ impl IslandRenderer {
         self.layout.side_shape = side_shape;
         self.layout.bridge_shape = attached.as_ref().map(|a| a.shape);
         self.layout.attached_hit = attached.as_ref().map_or(HitTarget::None, |a| {
-            if a.content_opacity < 0.15 {
+            if a.content_opacity < 0.15 || a.bubble_sheen.is_some_and(|(_, pre)| pre > 0.0) {
                 HitTarget::None
             } else {
                 match a.content {
@@ -3450,6 +3453,17 @@ impl IslandRenderer {
                         dc.PopLayer();
                     }
                 }
+                if let Some((pop_in_age_s, pre_pop_t)) = att.bubble_sheen {
+                    draw_bubble_sheen(
+                        dc,
+                        &self.solid_brush,
+                        att.shape.aux,
+                        att.shape.aux_r,
+                        pop_in_age_s,
+                        pre_pop_t,
+                        cfg.is_dark_effective(),
+                    );
+                }
             }
 
             let (border_on, border_pct) = match eff_mat {
@@ -3484,6 +3498,16 @@ impl IslandRenderer {
             if let Some(mut params) = clip {
                 dc.PopLayer();
                 std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+            }
+
+            if let Some((burst, elapsed_s)) = bubble_burst {
+                draw_bubble_burst(
+                    dc,
+                    &self.solid_brush,
+                    burst,
+                    elapsed_s,
+                    cfg.is_dark_effective(),
+                );
             }
 
             let _ = dc.EndDraw(None, None);

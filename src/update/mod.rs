@@ -21,7 +21,15 @@ pub use dialog::{check, close, translate_dialog_message};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ASSET_NAME: &str = "Wacisland-Windows-amd64.exe";
-const REPO: &str = "o38172908/Wacisland";
+const REPO: &str = "GEORGEWWWU/Wacisland";
+const CUSTOM_MOD_REPO: &str = "o38172908/Wacisland";
+
+fn repo_for_channel(channel: UpdateChannel) -> &'static str {
+    match channel {
+        UpdateChannel::CustomMod => CUSTOM_MOD_REPO,
+        UpdateChannel::Stable | UpdateChannel::Beta => REPO,
+    }
+}
 const MAX_ASSET_BYTES: usize = 32 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -127,6 +135,7 @@ impl PartialOrd for Version {
 
 #[derive(Debug, Clone)]
 struct Release {
+    repo: &'static str,
     tag: String,
     version: Version,
     published: String,
@@ -213,7 +222,7 @@ fn digest(raw: &str) -> Option<[u8; 32]> {
     Some(bytes)
 }
 
-fn build_release(raw: GitHubRelease, version: Version) -> Result<Release> {
+fn build_release(raw: GitHubRelease, version: Version, repo: &'static str) -> Result<Release> {
     let published = raw
         .published_at
         .as_deref()
@@ -231,6 +240,7 @@ fn build_release(raw: GitHubRelease, version: Version) -> Result<Release> {
         .and_then(digest)
         .ok_or(Error::Message("此版本缺少有效的 SHA-256 校验信息。"))?;
     Ok(Release {
+        repo,
         tag: raw.tag_name,
         version,
         published,
@@ -245,12 +255,13 @@ fn compare_release(body: &[u8], current: &Version) -> Result<Option<Release>> {
     if raw.draft || raw.prerelease {
         return Ok(None);
     }
-    let version = parse_app_version(&raw.tag_name)
-        .ok_or(Error::Message("发布版本号格式无效。"))?;
+    let version = Version::stable(
+        parse_version(&raw.tag_name).ok_or(Error::Message("发布版本号格式无效。"))?,
+    );
     if &version <= current {
         return Ok(None);
     }
-    Ok(Some(build_release(raw, version)?))
+    Ok(Some(build_release(raw, version, REPO)?))
 }
 
 fn compare_releases(
@@ -260,16 +271,21 @@ fn compare_releases(
 ) -> Result<Option<Release>> {
     let list: Vec<GitHubRelease> = serde_json::from_slice(body)
         .map_err(|_| Error::Message("GitHub 返回了无效的发布信息。"))?;
-    let include_beta = channel == UpdateChannel::Beta;
+    let repo = repo_for_channel(channel);
     let mut best: Option<(Version, GitHubRelease)> = None;
     for raw in list {
-        if raw.draft || (!include_beta && raw.prerelease) {
+        if raw.draft || (channel != UpdateChannel::Beta && raw.prerelease) {
             continue;
         }
         let Some(version) = parse_app_version(&raw.tag_name) else {
             continue;
         };
-        if !include_beta && version.prerelease.is_some() {
+        if channel == UpdateChannel::Stable && version.prerelease.is_some() {
+            continue;
+        }
+        if channel == UpdateChannel::CustomMod
+            && !version.prerelease.as_deref().is_some_and(|p| p.starts_with("mod."))
+        {
             continue;
         }
         if &version <= current {
@@ -280,7 +296,7 @@ fn compare_releases(
         }
     }
     match best {
-        Some((version, raw)) => Ok(Some(build_release(raw, version)?)),
+        Some((version, raw)) => Ok(Some(build_release(raw, version, repo)?)),
         None => Ok(None),
     }
 }
@@ -324,9 +340,12 @@ fn latest(cancel: &AtomicBool, channel: UpdateChannel) -> Result<Option<Release>
     let headers: Vec<u16> = "Accept: application/vnd.github+json\r\n"
         .encode_utf16()
         .collect();
+    let repo = repo_for_channel(channel);
     let path = match channel {
-        UpdateChannel::Stable => format!("/repos/{REPO}/releases/latest"),
-        UpdateChannel::Beta => format!("/repos/{REPO}/releases?per_page=15"),
+        UpdateChannel::Stable => format!("/repos/{repo}/releases/latest"),
+        UpdateChannel::Beta | UpdateChannel::CustomMod => {
+            format!("/repos/{repo}/releases?per_page=15")
+        }
     };
     let (status, body) = http::Request {
         host: "api.github.com",
@@ -342,7 +361,9 @@ fn latest(cancel: &AtomicBool, channel: UpdateChannel) -> Result<Option<Release>
     match status {
         200 => match channel {
             UpdateChannel::Stable => compare_release(&body, &current),
-            UpdateChannel::Beta => compare_releases(&body, &current, channel),
+            UpdateChannel::Beta | UpdateChannel::CustomMod => {
+                compare_releases(&body, &current, channel)
+            }
         },
         404 => Ok(None),
         status => Err(Error::Http(status)),
@@ -352,7 +373,7 @@ fn latest(cancel: &AtomicBool, channel: UpdateChannel) -> Result<Option<Release>
 fn download(release: &Release, transfer: &Transfer) -> Result<install::Prepared> {
     let (status, data) = http::Request {
         host: "github.com",
-        path: &format!("/{REPO}/releases/download/{}/{ASSET_NAME}", release.tag),
+        path: &format!("/{}/releases/download/{}/{ASSET_NAME}", release.repo, release.tag),
         headers: &[],
         limit: release.size as usize,
         timeout: Duration::from_secs(600),

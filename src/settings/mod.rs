@@ -221,7 +221,7 @@ impl DropdownKind {
             ],
             Self::ToastSound => &["Telegram", "清脆", "柔和", "静音"],
             Self::ToastVolume => &["10%", "25%", "50%", "75%", "100%"],
-            Self::UpdateChannel => &["仅正式版", "正式版与 Beta 版"],
+            Self::UpdateChannel => &["仅正式版", "正式版与 Beta 版", "个人魔改版"],
             Self::ToastEffect => &["无特效", "流光边框", "泡泡弹出"],
             Self::IslandPosition => &["顶部", "底部", "屏幕左边", "屏幕右边"],
             Self::TargetMonitor => &["跟随主显示器"],
@@ -388,6 +388,7 @@ impl DropdownKind {
             Self::UpdateChannel => match cfg.update_channel {
                 UpdateChannel::Stable => 0,
                 UpdateChannel::Beta => 1,
+                UpdateChannel::CustomMod => 2,
             },
             Self::ToastEffect => match cfg.displayed_toast_effect() {
                 ToastEffect::Off => 0,
@@ -667,10 +668,10 @@ impl DropdownKind {
                 }
             }
             Self::UpdateChannel => {
-                let v = if idx == 1 {
-                    UpdateChannel::Beta
-                } else {
-                    UpdateChannel::Stable
+                let v = match idx {
+                    1 => UpdateChannel::Beta,
+                    2 => UpdateChannel::CustomMod,
+                    _ => UpdateChannel::Stable,
                 };
                 if cfg.update_channel != v {
                     cfg.update_channel = v;
@@ -4797,7 +4798,7 @@ impl SettingsWindow {
 
         let ur1 = Rect { x: update_card.x, y: update_card.y + row_h, w: update_card.w, h: row_h };
         self.draw_dropdown_row(
-            ur1, IconKind::Update, "更新通道", "选择仅接收正式版，或同时接收 Beta 测试版",
+            ur1, IconKind::Update, "更新通道", "选择官方正式版、Beta 版，或个人魔改版",
             DropdownKind::UpdateChannel,
             DropdownKind::UpdateChannel.options()[DropdownKind::UpdateChannel.selected_index(cfg)],
             Some(ResetField::UpdateChannel), clip_bounds, cfg, theme,

@@ -125,26 +125,28 @@ fn beta_channel_picks_highest_semver_and_supports_prerelease_upgrades() {
 }
 
 #[test]
-fn custom_mod_tags_upgrade_on_both_channels_when_non_prerelease() {
-    let cur = parse_app_version("1.0.4-mod.1").unwrap();
-    let stable_mod = serde_json::to_vec(&metadata("v1.0.4-mod.2", false, false)).unwrap();
-    let up = compare_release(&stable_mod, &cur).unwrap().unwrap();
-    assert_eq!(up.tag, "v1.0.4-mod.2");
-    assert_eq!(up.version.display_str(), "1.0.4-mod.2");
+fn custom_mod_channel_routes_to_fork_and_upgrades_mod_tags() {
+    assert_eq!(repo_for_channel(UpdateChannel::Stable), "GEORGEWWWU/Wacisland");
+    assert_eq!(repo_for_channel(UpdateChannel::Beta), "GEORGEWWWU/Wacisland");
+    assert_eq!(repo_for_channel(UpdateChannel::CustomMod), "o38172908/Wacisland");
 
-    // 正式版通道忽略 prerelease=true 的内测版，Beta 通道按 SemVer 选中更高的内测版
+    let cur = parse_app_version("1.0.4-mod.1").unwrap();
     let list = serde_json::to_vec(&json!([
         metadata("v1.0.4-mod.3-rc.1", false, true),
         metadata("v1.0.4-mod.2", false, false),
+        metadata("v1.0.5", false, false),
     ]))
     .unwrap();
-    assert_eq!(
-        compare_releases(&list, &cur, UpdateChannel::Beta).unwrap().unwrap().tag,
-        "v1.0.4-mod.3-rc.1"
-    );
-    let rc_only = serde_json::to_vec(&json!([metadata("v1.0.4-mod.3-rc.1", false, true)])).unwrap();
-    assert!(compare_releases(&rc_only, &cur, UpdateChannel::Stable).unwrap().is_none());
-    assert!(compare_releases(&rc_only, &cur, UpdateChannel::Beta).unwrap().is_some());
+    let up = compare_releases(&list, &cur, UpdateChannel::CustomMod).unwrap().unwrap();
+    assert_eq!(up.tag, "v1.0.4-mod.2");
+    assert_eq!(up.repo, "o38172908/Wacisland");
+    assert_eq!(up.version.display_str(), "1.0.4-mod.2");
+
+    // 切回官方正式版通道时走官方仓库并可升级至同号正式版
+    let official = serde_json::to_vec(&metadata("v1.0.4", false, false)).unwrap();
+    let up_official = compare_release(&official, &cur).unwrap().unwrap();
+    assert_eq!(up_official.tag, "v1.0.4");
+    assert_eq!(up_official.repo, "GEORGEWWWU/Wacisland");
 }
 
 #[test]
@@ -231,7 +233,7 @@ fn startup_check_defaults_to_on_and_respects_saved_opt_out() {
     let mut cfg: crate::config::AppConfig =
         serde_json::from_str(r#"{"top_offset":18.0,"future_setting":{"data":[1,2,3]}}"#).unwrap();
     assert!(cfg.auto_check_updates);
-    assert_eq!(cfg.update_channel, UpdateChannel::Stable);
+    assert_eq!(cfg.update_channel, UpdateChannel::CustomMod);
     cfg.auto_check_updates = false;
     cfg.update_channel = UpdateChannel::Beta;
     let stored = serde_json::to_value(cfg).unwrap();
@@ -241,6 +243,12 @@ fn startup_check_defaults_to_on_and_respects_saved_opt_out() {
     let restored = serde_json::from_value::<crate::config::AppConfig>(stored.clone()).unwrap();
     assert!(!restored.auto_check_updates);
     assert_eq!(restored.update_channel, UpdateChannel::Beta);
+    let mut stored_mod = stored.clone();
+    stored_mod["update_channel"] = json!("CustomMod");
+    assert_eq!(
+        serde_json::from_value::<crate::config::AppConfig>(stored_mod).unwrap().update_channel,
+        UpdateChannel::CustomMod
+    );
     assert_eq!(stored["future_setting"]["data"], json!([1, 2, 3]));
 }
 

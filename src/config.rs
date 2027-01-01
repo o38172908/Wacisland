@@ -189,9 +189,10 @@ pub enum ToastSound {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum UpdateChannel {
-    #[default]
     Stable,
     Beta,
+    #[default]
+    CustomMod,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,7 +577,7 @@ impl Default for AppConfig {
             game_mode_processes: String::new(),
             hide_from_capture: false,
             auto_check_updates: true,
-            update_channel: UpdateChannel::Stable,
+            update_channel: UpdateChannel::CustomMod,
             toast_enabled: true,
             toast_effect: ToastEffect::Comet,
             toast_attached_below: false,

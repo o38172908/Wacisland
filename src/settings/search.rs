@@ -42,7 +42,7 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
     (
         SettingsTab::General,
         "更新通道",
-        "选择仅接收正式版，或同时接收 Beta 测试版",
+        "选择官方正式版、Beta 版，或个人魔改版",
     ),
     (
         SettingsTab::General,

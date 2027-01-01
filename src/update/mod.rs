@@ -21,7 +21,7 @@ pub use dialog::{check, close, translate_dialog_message};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ASSET_NAME: &str = "Wacisland-Windows-amd64.exe";
-const REPO: &str = "GEORGEWWWU/Wacisland";
+const REPO: &str = "o38172908/Wacisland";
 const MAX_ASSET_BYTES: usize = 32 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -245,9 +245,8 @@ fn compare_release(body: &[u8], current: &Version) -> Result<Option<Release>> {
     if raw.draft || raw.prerelease {
         return Ok(None);
     }
-    let version = Version::stable(
-        parse_version(&raw.tag_name).ok_or(Error::Message("发布版本号格式无效。"))?,
-    );
+    let version = parse_app_version(&raw.tag_name)
+        .ok_or(Error::Message("发布版本号格式无效。"))?;
     if &version <= current {
         return Ok(None);
     }

@@ -125,6 +125,29 @@ fn beta_channel_picks_highest_semver_and_supports_prerelease_upgrades() {
 }
 
 #[test]
+fn custom_mod_tags_upgrade_on_both_channels_when_non_prerelease() {
+    let cur = parse_app_version("1.0.4-mod.1").unwrap();
+    let stable_mod = serde_json::to_vec(&metadata("v1.0.4-mod.2", false, false)).unwrap();
+    let up = compare_release(&stable_mod, &cur).unwrap().unwrap();
+    assert_eq!(up.tag, "v1.0.4-mod.2");
+    assert_eq!(up.version.display_str(), "1.0.4-mod.2");
+
+    // 正式版通道忽略 prerelease=true 的内测版，Beta 通道按 SemVer 选中更高的内测版
+    let list = serde_json::to_vec(&json!([
+        metadata("v1.0.4-mod.3-rc.1", false, true),
+        metadata("v1.0.4-mod.2", false, false),
+    ]))
+    .unwrap();
+    assert_eq!(
+        compare_releases(&list, &cur, UpdateChannel::Beta).unwrap().unwrap().tag,
+        "v1.0.4-mod.3-rc.1"
+    );
+    let rc_only = serde_json::to_vec(&json!([metadata("v1.0.4-mod.3-rc.1", false, true)])).unwrap();
+    assert!(compare_releases(&rc_only, &cur, UpdateChannel::Stable).unwrap().is_none());
+    assert!(compare_releases(&rc_only, &cur, UpdateChannel::Beta).unwrap().is_some());
+}
+
+#[test]
 fn verifies_executable_architecture_size_and_hash() {
     let mut data = vec![0; 1024];
     data[..2].copy_from_slice(b"MZ");

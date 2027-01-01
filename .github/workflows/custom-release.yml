@@ -1,0 +1,93 @@
+name: Custom Mod Release
+
+on:
+  push:
+    tags:
+      - "v*-mod.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.4-mod.2)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as prerelease (Beta channel only)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}".Trim()
+            $pre = "${{ inputs.prerelease }}" -eq "true"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $pre = $tag -match "-rc\.|-beta\.|-alpha\."
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$pre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          # 若该 tag 已手动创建好 Release 则跳过重复构建与覆盖，避免本地已发版时误报红
+          $env:GH_TOKEN = "${{ secrets.GITHUB_TOKEN }}"
+          gh release view $tag -R "${{ github.repository }}" *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          "exists=$exists" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Install Rust stable toolchain
+        if: steps.meta.outputs.exists != 'True'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        if: steps.meta.outputs.exists != 'True'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        if: steps.meta.outputs.exists != 'True'
+        shell: pwsh
+        run: cargo test --locked -- --test-threads=1 --skip win32_register_and_unregister_real_hotkey_roundtrip
+
+      - name: Build release binary
+        if: steps.meta.outputs.exists != 'True'
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath target\release\Wacisland.exe -Destination dist\Wacisland-Windows-amd64.exe -Force
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.exists != 'True'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $notes = @"
+          基于 [GEORGEWWWU/Wacisland](https://github.com/GEORGEWWWU/Wacisland)（MIT 授权）构建的个人整合魔改版（非官方）。
+
+          ### 包含特性
+          - 上游最新基线功能与修复
+          - 浏览器歌词多级智能匹配、四级自动对齐与单标签页纯净音频扩展（PR #82）
+          - 浏览器专属双层歌名识别与流式解析，已整合优先读取 Chrome 扩展 Bridge URL（PR #83）
+          - 通知下方泡泡弹出与破灭消散特效
+          - 应用内自动更新已指向本仓库 `o38172908/Wacisland`
+
+          > 若使用浏览器扩展，更新后请在「设置 → 媒体」重新点击安装/覆盖扩展并在 Chrome 扩展页重新加载。
+          "@
+          Set-Content -Path release_notes.md -Value $notes -Encoding UTF8
+          $argsList = @("release", "create", $tag, "dist\Wacisland-Windows-amd64.exe", "-R", "${{ github.repository }}", "--target", "${{ github.sha }}", "--title", "$tag 个人整合魔改版", "--notes-file", "release_notes.md")
+          if ("${{ steps.meta.outputs.prerelease }}" -eq "True") {
+            $argsList += "--prerelease"
+          }
+          gh @argsList

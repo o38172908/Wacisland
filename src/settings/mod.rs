@@ -1738,6 +1738,7 @@ fn brand_version_text() -> &'static str {
             .map(|n| format!("{core}b{n}"))
             .or_else(|| pre.strip_prefix("alpha.").map(|n| format!("{core}a{n}")))
             .or_else(|| pre.strip_prefix("rc.").map(|n| format!("{core}rc{n}")))
+            .or_else(|| pre.strip_prefix("mod.").map(|n| format!("{core}m{n}")))
             .unwrap_or_else(|| format!("{core}-{pre}")),
         None => env!("CARGO_PKG_VERSION").to_owned(),
     })

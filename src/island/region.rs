@@ -2,8 +2,20 @@ use std::mem::size_of;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{ExtCreateRegion, HRGN, RDH_RECTANGLES, RGNDATAHEADER};
 
+use super::bridge::{rrect_span_at_y, BridgeShape};
 use super::renderer::Rect;
 use super::side::{arc_inset, side_reach, Side};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AttachedRegion {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    radius: i32,
+    bridge_k: i32,
+    extra_pad: i32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct PillRegion {
@@ -14,6 +26,7 @@ pub(super) struct PillRegion {
     radius: i32,
     side_fillet: i32,
     side: Option<Side>,
+    attached: Option<AttachedRegion>,
 }
 
 const SUBPIXELS: f32 = 8.0;
@@ -31,7 +44,29 @@ impl PillRegion {
             radius: ((radius + edge_padding) * SUBPIXELS).floor() as i32,
             side_fillet: 0,
             side: None,
+            attached: None,
         }
+    }
+
+    pub(super) fn with_attached(
+        mut self,
+        aux: Rect,
+        aux_radius: f32,
+        bridge_k: f32,
+        base_padding: f32,
+        aux_extra_padding: f32,
+    ) -> Self {
+        let total_pad = base_padding + aux_extra_padding;
+        self.attached = Some(AttachedRegion {
+            left: ((aux.x - base_padding) * SUBPIXELS).floor() as i32,
+            top: ((aux.y - base_padding) * SUBPIXELS).floor() as i32,
+            right: ((aux.x + aux.w + base_padding) * SUBPIXELS).ceil() as i32,
+            bottom: ((aux.y + aux.h + base_padding) * SUBPIXELS).ceil() as i32,
+            radius: ((aux_radius + base_padding) * SUBPIXELS).floor() as i32,
+            bridge_k: (bridge_k * SUBPIXELS).round() as i32,
+            extra_pad: ((total_pad - base_padding).max(0.0) * SUBPIXELS).ceil() as i32,
+        });
+        self
     }
 
     pub(super) fn with_side(mut self, side: Side, fillet: f32, seam_px: f32) -> Self {
@@ -54,22 +89,73 @@ impl PillRegion {
             .min((right - left) * 0.5)
             .min((bottom - top) * 0.5);
         let fillet = self.side_fillet as f32 / SUBPIXELS;
-        let first_row = ((top - fillet).floor() as i32).max(0);
-        let last_row = (bottom + fillet).ceil() as i32;
+        let attached = self.attached.map(|a| {
+            let extra = a.extra_pad as f32 / SUBPIXELS;
+            let main_rect = Rect {
+                x: left,
+                y: top,
+                w: (right - left).max(0.0),
+                h: (bottom - top).max(0.0),
+            };
+            let aux_rect = Rect {
+                x: a.left as f32 / SUBPIXELS,
+                y: a.top as f32 / SUBPIXELS,
+                w: ((a.right - a.left) as f32 / SUBPIXELS).max(0.0),
+                h: ((a.bottom - a.top) as f32 / SUBPIXELS).max(0.0),
+            };
+            let aux_r = a.radius as f32 / SUBPIXELS;
+            (
+                BridgeShape {
+                    main: main_rect,
+                    main_r: radius,
+                    aux: aux_rect,
+                    aux_r,
+                    bridge_k: a.bridge_k as f32 / SUBPIXELS,
+                },
+                extra,
+            )
+        });
+        let (first_row, last_row) = if let Some((shape, extra)) = attached {
+            let ub = shape.union_bounds();
+            let aux_top = shape.aux.y - extra;
+            let aux_bot = shape.aux.y + shape.aux.h + extra;
+            (
+                (ub.y.min(aux_top).floor() as i32).max(0),
+                (ub.y + ub.h).max(aux_bot).ceil() as i32,
+            )
+        } else {
+            (
+                ((top - fillet).floor() as i32).max(0),
+                (bottom + fillet).ceil() as i32,
+            )
+        };
         data.clear();
         data.resize(HEADER_SLOTS, RECT::default());
+        let (mut rgn_l, mut rgn_t, mut rgn_r, mut rgn_b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
 
         for y in first_row..last_row {
-            let y0 = y as f32 - top;
+            let y0 = y as f32;
             let y1 = y0 + 1.0;
-            let (x0, x1) = if let Some(side) = self.side {
-                let reach = side_reach(right - left, bottom - top, radius, fillet, y0, y1);
+            let (x0, x1) = if let Some((shape, extra)) = attached {
+                let mut span = shape.span_at_y(y0, y1, 0.0);
+                if extra > 0.0 {
+                    if let Some((ex0, ex1)) = rrect_span_at_y(shape.aux, shape.aux_r, y0, y1, extra) {
+                        span = Some(match span {
+                            Some((sx0, sx1)) => (sx0.min(ex0), sx1.max(ex1)),
+                            None => (ex0, ex1),
+                        });
+                    }
+                }
+                let Some((sx0, sx1)) = span else { continue };
+                (sx0, sx1)
+            } else if let Some(side) = self.side {
+                let reach = side_reach(right - left, bottom - top, radius, fillet, y0 - top, y1 - top);
                 match side {
                     Side::Left => (left, left + reach),
                     Side::Right => (right - reach, right),
                 }
             } else {
-                let distance = (radius - y1).max(y0 - (bottom - top - radius)).max(0.0);
+                let distance = (radius - (y1 - top)).max((y0 - top) - (bottom - top - radius)).max(0.0);
                 let inset = arc_inset(radius, distance);
                 (left + inset, right - inset)
             };
@@ -78,6 +164,10 @@ impl PillRegion {
             if x1 <= x0 {
                 continue;
             }
+            rgn_l = rgn_l.min(x0);
+            rgn_t = rgn_t.min(y);
+            rgn_r = rgn_r.max(x1);
+            rgn_b = rgn_b.max(y + 1);
             if data.len() > HEADER_SLOTS {
                 let previous = data.last_mut().unwrap();
                 if previous.left == x0 && previous.right == x1 && previous.bottom == y {
@@ -94,17 +184,22 @@ impl PillRegion {
         }
 
         let count = data.len() - HEADER_SLOTS;
+        let rc_bound = if count > 0 {
+            RECT {
+                left: rgn_l,
+                top: rgn_t,
+                right: rgn_r,
+                bottom: rgn_b,
+            }
+        } else {
+            RECT::default()
+        };
         let header = RGNDATAHEADER {
             dwSize: size_of::<RGNDATAHEADER>() as u32,
             iType: RDH_RECTANGLES,
             nCount: count as u32,
             nRgnSize: (count * size_of::<RECT>()) as u32,
-            rcBound: RECT {
-                left: (left.floor() as i32).max(0),
-                top: first_row,
-                right: right.ceil() as i32,
-                bottom: last_row,
-            },
+            rcBound: rc_bound,
         };
         unsafe {
             data.as_mut_ptr().cast::<RGNDATAHEADER>().write(header);
@@ -235,6 +330,24 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn attached_bridge_region_covers_pills_and_neck() {
+        let main = Rect { x: 240.0, y: 10.0, w: 200.0, h: 34.0 };
+        let aux = Rect { x: 170.0, y: 50.0, w: 340.0, h: 54.0 };
+        let region = PillRegion::new(main, 17.0, 0.5)
+            .with_attached(aux, 27.0, 20.0, 0.5, 0.0)
+            .create(&mut Vec::new());
+        assert!(!region.is_invalid());
+        unsafe {
+            assert!(PtInRegion(region, 340, 27).as_bool()); // 主胶囊中心
+            assert!(PtInRegion(region, 340, 47).as_bool()); // 液桥中点
+            assert!(PtInRegion(region, 340, 77).as_bool()); // 附着胶囊中心
+            assert!(!PtInRegion(region, 180, 27).as_bool()); // 主胶囊左侧透明区
+            assert!(!PtInRegion(region, 180, 47).as_bool()); // 液桥左侧凹槽外
+            let _ = DeleteObject(region);
         }
     }
 }

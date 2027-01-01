@@ -53,7 +53,8 @@ use crate::clipboard::{ClipboardExpandedStyle, ClipboardWidgetStyle};
 use crate::config::{
     AppConfig, AppLanguage, AutoHideAction, CollapseTrigger, ExpandTrigger, FullscreenBehavior, GlassMaterial, IdleContent, IdleTimeStyle,
     IslandPosition, LyricSource, LyricSourceMode, LyricTransition, SideIdleContent, ThemeMode,
-    ToastSound, UpdateChannel, WidgetExpandMode, ACRYLIC_BLUR_MAX, ACRYLIC_BLUR_MIN, ACRYLIC_BORDER_OPACITY_STEP,
+    ToastEffect, ToastSound, UpdateChannel, WidgetExpandMode, ACRYLIC_BLUR_MAX, ACRYLIC_BLUR_MIN,
+    ACRYLIC_BORDER_OPACITY_STEP,
     ACRYLIC_TINT_OPACITY_MAX, ACRYLIC_TINT_OPACITY_MIN, LIQUID_GLASS_BG_OPACITY_MAX,
     LIQUID_GLASS_BG_OPACITY_MIN, LIQUID_GLASS_MAGNIFY_MAX, LIQUID_GLASS_MAGNIFY_MIN,
     LIQUID_GLASS_REFRACTION_MAX, LIQUID_GLASS_REFRACTION_MIN, LIQUID_GLASS_SPECULAR_MAX,
@@ -147,6 +148,7 @@ pub enum DropdownKind {
     ToastSound,
     ToastVolume,
     UpdateChannel,
+    ToastEffect,
     IslandPosition,
     TargetMonitor,
     SmtcSession,
@@ -220,6 +222,7 @@ impl DropdownKind {
             Self::ToastSound => &["Telegram", "清脆", "柔和", "静音"],
             Self::ToastVolume => &["10%", "25%", "50%", "75%", "100%"],
             Self::UpdateChannel => &["仅正式版", "正式版与 Beta 版"],
+            Self::ToastEffect => &["无特效", "流光边框", "泡泡弹出"],
             Self::IslandPosition => &["顶部", "底部", "屏幕左边", "屏幕右边"],
             Self::TargetMonitor => &["跟随主显示器"],
             Self::SmtcSession => &["暂无活跃会话"],
@@ -385,6 +388,11 @@ impl DropdownKind {
             Self::UpdateChannel => match cfg.update_channel {
                 UpdateChannel::Stable => 0,
                 UpdateChannel::Beta => 1,
+            },
+            Self::ToastEffect => match cfg.displayed_toast_effect() {
+                ToastEffect::Off => 0,
+                ToastEffect::Comet => 1,
+                ToastEffect::Bubble => 2,
             },
             Self::IslandPosition => IslandPosition::OPTIONS
                 .iter()
@@ -666,6 +674,18 @@ impl DropdownKind {
                 };
                 if cfg.update_channel != v {
                     cfg.update_channel = v;
+                    return true;
+                }
+            }
+            Self::ToastEffect => {
+                let v = match idx {
+                    0 => ToastEffect::Off,
+                    1 => ToastEffect::Comet,
+                    2 if cfg.toast_bubble_available() => ToastEffect::Bubble,
+                    _ => return false,
+                };
+                if cfg.toast_effect != v {
+                    cfg.toast_effect = v;
                     return true;
                 }
             }
@@ -996,7 +1016,8 @@ pub enum ResetField {
     Language,
     UiFont,
     ToastEnabled,
-    ToastCometBorder,
+    ToastEffect,
+    ToastAttachedBelow,
     ToastSound,
     ToastVolume,
     SeasonalDecor,
@@ -1108,8 +1129,12 @@ impl ResetField {
                     || cfg.ui_font_size_px != def.ui_font_size_px
             }
             Self::ToastEnabled => cfg.toast_enabled != def.toast_enabled,
-            Self::ToastCometBorder => {
-                !cfg.performance_mode && cfg.toast_comet_border != def.toast_comet_border
+            Self::ToastEffect => {
+                !cfg.performance_mode && cfg.displayed_toast_effect() != def.toast_effect
+            }
+            Self::ToastAttachedBelow => {
+                !cfg.island_position.is_side()
+                    && cfg.toast_attached_below != def.toast_attached_below
             }
             Self::ToastSound => cfg.toast_sound != def.toast_sound,
             Self::ToastVolume => cfg.toast_volume_percent != def.toast_volume_percent,
@@ -1328,9 +1353,14 @@ impl ResetField {
                 cfg.ui_font_size_px = def.ui_font_size_px;
             }
             Self::ToastEnabled => cfg.toast_enabled = def.toast_enabled,
-            Self::ToastCometBorder => {
+            Self::ToastEffect => {
                 if !cfg.performance_mode {
-                    cfg.toast_comet_border = def.toast_comet_border;
+                    cfg.toast_effect = def.toast_effect;
+                }
+            }
+            Self::ToastAttachedBelow => {
+                if !cfg.island_position.is_side() {
+                    cfg.toast_attached_below = def.toast_attached_below;
                 }
             }
             Self::ToastSound => cfg.toast_sound = def.toast_sound,
@@ -1572,7 +1602,7 @@ pub enum ControlId {
     ToggleAutoCheckUpdates,
     BtnCheckUpdates,
     ToggleToastEnabled,
-    ToggleToastCometBorder,
+    ToggleToastAttachedBelow,
     ToggleSeasonalDecor,
     TogglePerformanceMode,
     SliderBlur,
@@ -2847,14 +2877,14 @@ impl SettingsWindow {
                 );
                 SettingsAction::ConfigChanged
             }
-            ControlId::ToggleToastCometBorder => {
-                if cfg.performance_mode {
+            ControlId::ToggleToastAttachedBelow => {
+                if cfg.island_position.is_side() {
                     return SettingsAction::None;
                 }
-                cfg.toast_comet_border = !cfg.toast_comet_border;
+                cfg.toast_attached_below = !cfg.toast_attached_below;
                 logger::info(
                     "SETTINGS",
-                    &format!("Toast comet border -> {}", cfg.toast_comet_border),
+                    &format!("Toast attached below -> {}", cfg.toast_attached_below),
                 );
                 SettingsAction::ConfigChanged
             }
@@ -4282,6 +4312,12 @@ impl SettingsWindow {
                     } else {
                         &kind.options()[..6]
                     }
+                } else if kind == DropdownKind::ToastEffect {
+                    if cfg.toast_bubble_available() {
+                        &kind.options()[..3]
+                    } else {
+                        &kind.options()[..2]
+                    }
                 } else {
                     kind.options()
                 };
@@ -4535,25 +4571,21 @@ impl SettingsWindow {
         );
         let row_h = 46.0;
         let is_game_mode = cfg.fullscreen_behavior == FullscreenBehavior::GameMode;
-        let main_rows = if is_game_mode { 7.0 } else { 6.0 };
+        let card_h = row_h * if is_game_mode { 7.0 } else { 6.0 };
         let toast_rows = if !cfg.toast_enabled {
             1.0
         } else if cfg.toast_sound == ToastSound::Mute {
-            3.0
-        } else {
             4.0
+        } else {
+            5.0
         };
+        let card2_h = row_h * toast_rows;
+        let err_h = if self.general_error.is_some() { 32.0 } else { 0.0 };
+
         let view_top = 52.0;
         let view_bottom = SETTINGS_H_DIP - 8.0;
         let view_h = view_bottom - view_top;
-        let content_total_h = row_h
-            + 12.0
-            + row_h * main_rows
-            + 12.0
-            + row_h * 2.0
-            + 12.0
-            + row_h * toast_rows
-            + if self.general_error.is_some() { 34.0 } else { 12.0 };
+        let content_total_h = row_h + 12.0 + card_h + 12.0 + row_h * 2.0 + 12.0 + card2_h + err_h + 12.0;
         self.max_scroll_y = (content_total_h - view_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
 
@@ -4567,6 +4599,17 @@ impl SettingsWindow {
             self.dc
                 .PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
+        let clip_bounds = Some((view_top, SETTINGS_H_DIP));
+        let push_zone_clipped = |zones: &mut Vec<HitZone>, id: ControlId, rect: Rect| {
+            let top = rect.y.max(view_top);
+            let bottom = (rect.y + rect.h).min(SETTINGS_H_DIP);
+            if bottom > top + 1.0 {
+                zones.push(HitZone {
+                    id,
+                    rect: Rect { x: rect.x, y: top, w: rect.w, h: bottom - top },
+                });
+            }
+        };
 
         let seasonal_card = Rect { x: cx, y: view_top - self.scroll_y, w: cw, h: row_h };
         draw_card(&self.dc, seasonal_card, theme);
@@ -4596,7 +4639,7 @@ impl SettingsWindow {
             };
             draw_reset_icon_btn(&self.dc, &mut self.svg, rb, false, false, theme);
         } else {
-            self.zones.push(HitZone { id: ControlId::ToggleSeasonalDecor, rect: seasonal_toggle });
+            push_zone_clipped(&mut self.zones, ControlId::ToggleSeasonalDecor, seasonal_toggle);
             draw_toggle(
                 &self.dc,
                 seasonal_toggle,
@@ -4604,10 +4647,10 @@ impl SettingsWindow {
                 self.hovered == Some(ControlId::ToggleSeasonalDecor),
                 theme,
             );
-            self.push_reset_btn(seasonal_card, ResetField::SeasonalDecor, cfg, theme);
+            self.push_reset_btn_clipped(seasonal_card, ResetField::SeasonalDecor, cfg, theme, view_top);
         }
 
-        let card = Rect { x: cx, y: seasonal_card.y + seasonal_card.h + 12.0, w: cw, h: row_h * main_rows };
+        let card = Rect { x: cx, y: seasonal_card.y + seasonal_card.h + 12.0, w: cw, h: card_h };
         draw_card(&self.dc, card, theme);
         let rows = [
             (
@@ -4634,16 +4677,16 @@ impl SettingsWindow {
         for (i, (icon, title, description, control, reset, enabled)) in rows.into_iter().enumerate() {
             if i == 2 {
                 let fs_row = Rect { y: card.y + row_h * cur_row, h: row_h, ..card };
-                self.draw_dropdown_row(fs_row, IconKind::Fullscreen, "全屏时隐藏", "不隐藏、游戏模式自动忽略鼠标或全屏全部隐藏", DropdownKind::FullscreenBehavior, DropdownKind::FullscreenBehavior.options()[DropdownKind::FullscreenBehavior.selected_index(cfg)], Some(ResetField::HideInFullscreen), None, cfg, theme);
+                self.draw_dropdown_row(fs_row, IconKind::Fullscreen, "全屏时隐藏", "不隐藏、游戏模式自动忽略鼠标或全屏全部隐藏", DropdownKind::FullscreenBehavior, DropdownKind::FullscreenBehavior.options()[DropdownKind::FullscreenBehavior.selected_index(cfg)], Some(ResetField::HideInFullscreen), clip_bounds, cfg, theme);
                 cur_row += 1.0;
                 if is_game_mode {
                     let proc_row = Rect { y: card.y + row_h * cur_row, h: row_h, ..card };
                     let (pick_w, input_w) = (self.dropdown_width(DropdownKind::GameProcessPicker, 110.0), 186.0f32);
                     draw_setting_row_header(&self.dc, &mut self.svg, proc_row, IconKind::Session, "游戏进程名单", "全屏游戏默认自动生效；仅在窗口化或识别失效时再勾选添加", theme, &self.fmt_row_title, &self.fmt_row_sub, pick_w + input_w + 56.0);
                     let dd_pick = Rect { x: proc_row.x + proc_row.w - 38.0 - pick_w, y: proc_row.y + (row_h - 26.0) * 0.5, w: pick_w, h: 26.0 };
-                    self.draw_editable_input_box(Rect { x: dd_pick.x - 8.0 - input_w, w: input_w, ..dd_pick }, WeatherInputField::GameModeProcesses, &cfg.game_mode_processes, "如 GenshinImpact.exe, hd-player.exe", false, 0.0, theme, theme.pill_bg);
-                    self.draw_inline_dropdown(dd_pick, DropdownKind::GameProcessPicker, "选择窗口", None, theme);
-                    self.push_reset_btn(proc_row, ResetField::GameModeProcesses, cfg, theme);
+                    self.draw_editable_input_box(Rect { x: dd_pick.x - 8.0 - input_w, w: input_w, ..dd_pick }, WeatherInputField::GameModeProcesses, &cfg.game_mode_processes, "如 GenshinImpact.exe, hd-player.exe", false, view_top, theme, theme.pill_bg);
+                    self.draw_inline_dropdown(dd_pick, DropdownKind::GameProcessPicker, "选择窗口", clip_bounds, theme);
+                    self.push_reset_btn_clipped(proc_row, ResetField::GameModeProcesses, cfg, theme, view_top);
                     cur_row += 1.0;
                 }
             }
@@ -4653,9 +4696,9 @@ impl SettingsWindow {
                 theme, &self.fmt_row_title, &self.fmt_row_sub, 88.0,
             );
             let toggle = Rect { x: row.x + row.w - 78.0, y: row.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
-            self.zones.push(HitZone { id: control, rect: toggle });
+            push_zone_clipped(&mut self.zones, control, toggle);
             draw_toggle(&self.dc, toggle, enabled, self.hovered == Some(control), theme);
-            self.push_reset_btn(row, reset, cfg, theme);
+            self.push_reset_btn_clipped(row, reset, cfg, theme, view_top);
             cur_row += 1.0;
         }
 
@@ -4668,7 +4711,7 @@ impl SettingsWindow {
             DropdownKind::Language,
             DropdownKind::Language.options()[DropdownKind::Language.selected_index(cfg)],
             Some(ResetField::Language),
-            None,
+            clip_bounds,
             cfg,
             theme,
         );
@@ -4700,14 +4743,14 @@ impl SettingsWindow {
             w: dd_w,
             h: 26.0,
         };
-        self.zones.push(HitZone { id: ControlId::BtnUiFontSizeMinus, rect: btn_minus });
-        self.zones.push(HitZone { id: ControlId::BtnUiFontSizePlus, rect: btn_plus });
+        push_zone_clipped(&mut self.zones, ControlId::BtnUiFontSizeMinus, btn_minus);
+        push_zone_clipped(&mut self.zones, ControlId::BtnUiFontSizePlus, btn_plus);
         let font_label = if cfg.ui_font_family.is_empty() {
             "系统默认"
         } else {
             cfg.ui_font_family.as_str()
         };
-        self.draw_inline_dropdown(dd_font, DropdownKind::UiFont, font_label, None, theme);
+        self.draw_inline_dropdown(dd_font, DropdownKind::UiFont, font_label, clip_bounds, theme);
         draw_stepper_button(
             &self.dc, btn_minus, "-",
             self.hovered == Some(ControlId::BtnUiFontSizeMinus), theme, &self.fmt_btn,
@@ -4720,7 +4763,7 @@ impl SettingsWindow {
             &self.dc, btn_plus, "+",
             self.hovered == Some(ControlId::BtnUiFontSizePlus), theme, &self.fmt_btn,
         );
-        self.push_reset_btn(font_row, ResetField::UiFont, cfg, theme);
+        self.push_reset_btn_clipped(font_row, ResetField::UiFont, cfg, theme, view_top);
 
         let update_card = Rect { x: cx, y: card.y + card.h + 12.0, w: cw, h: row_h * 2.0 };
         draw_card(&self.dc, update_card, theme);
@@ -4742,24 +4785,24 @@ impl SettingsWindow {
             "打开软件时自动检查新版本并提醒", theme, &self.fmt_row_title, &self.fmt_row_sub,
             ur0.x + ur0.w - button.x + 10.0,
         );
-        self.zones.push(HitZone { id: ControlId::BtnCheckUpdates, rect: button });
+        push_zone_clipped(&mut self.zones, ControlId::BtnCheckUpdates, button);
         draw_action_button(
             &self.dc, &mut self.svg, button, IconKind::Update, "检查更新", false,
             self.hovered == Some(ControlId::BtnCheckUpdates), theme, &self.fmt_btn,
         );
-        self.zones.push(HitZone { id: ControlId::ToggleAutoCheckUpdates, rect: toggle });
+        push_zone_clipped(&mut self.zones, ControlId::ToggleAutoCheckUpdates, toggle);
         draw_toggle(&self.dc, toggle, cfg.auto_check_updates, self.hovered == Some(ControlId::ToggleAutoCheckUpdates), theme);
-        self.push_reset_btn(ur0, ResetField::AutoCheckUpdates, cfg, theme);
+        self.push_reset_btn_clipped(ur0, ResetField::AutoCheckUpdates, cfg, theme, view_top);
 
         let ur1 = Rect { x: update_card.x, y: update_card.y + row_h, w: update_card.w, h: row_h };
         self.draw_dropdown_row(
             ur1, IconKind::Update, "更新通道", "选择仅接收正式版，或同时接收 Beta 测试版",
             DropdownKind::UpdateChannel,
             DropdownKind::UpdateChannel.options()[DropdownKind::UpdateChannel.selected_index(cfg)],
-            Some(ResetField::UpdateChannel), Some((view_top, view_bottom)), cfg, theme,
+            Some(ResetField::UpdateChannel), clip_bounds, cfg, theme,
         );
 
-        let card2 = Rect { x: cx, y: update_card.y + update_card.h + 12.0, w: cw, h: row_h * toast_rows };
+        let card2 = Rect { x: cx, y: update_card.y + update_card.h + 12.0, w: cw, h: card2_h };
         draw_card(&self.dc, card2, theme);
 
         let tr0 = Rect { x: card2.x, y: card2.y, w: card2.w, h: row_h };
@@ -4770,19 +4813,18 @@ impl SettingsWindow {
             theme, &self.fmt_row_title, &self.fmt_row_sub, 88.0,
         );
         let tt0 = Rect { x: tr0.x + tr0.w - 78.0, y: tr0.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
-        self.zones.push(HitZone { id: ControlId::ToggleToastEnabled, rect: tt0 });
+        push_zone_clipped(&mut self.zones, ControlId::ToggleToastEnabled, tt0);
         draw_toggle(&self.dc, tt0, cfg.toast_enabled, self.hovered == Some(ControlId::ToggleToastEnabled), theme);
-        self.push_reset_btn(tr0, ResetField::ToastEnabled, cfg, theme);
+        self.push_reset_btn_clipped(tr0, ResetField::ToastEnabled, cfg, theme, view_top);
 
         if cfg.toast_enabled {
             let mut next_row = 1.0f32;
-
             let tr1 = Rect { x: card2.x, y: card2.y + row_h * next_row, w: card2.w, h: row_h };
             self.draw_dropdown_row(
                 tr1, IconKind::BellRing, "通知提示音", "收到新通知时播放的声音样式",
                 DropdownKind::ToastSound,
                 DropdownKind::ToastSound.options()[DropdownKind::ToastSound.selected_index(cfg)],
-                Some(ResetField::ToastSound), None, cfg, theme,
+                Some(ResetField::ToastSound), clip_bounds, cfg, theme,
             );
             next_row += 1.0;
 
@@ -4792,48 +4834,89 @@ impl SettingsWindow {
                     tr2, IconKind::Volume, "提示音音量", "调整新通知提示音的音量大小",
                     DropdownKind::ToastVolume,
                     DropdownKind::ToastVolume.options()[DropdownKind::ToastVolume.selected_index(cfg)],
-                    Some(ResetField::ToastVolume), None, cfg, theme,
+                    Some(ResetField::ToastVolume), clip_bounds, cfg, theme,
                 );
                 next_row += 1.0;
             }
 
-            let tr_comet = Rect { x: card2.x, y: card2.y + row_h * next_row, w: card2.w, h: row_h };
-            let comet_sub = if cfg.performance_mode {
-                "性能模式下已自动关闭，关闭性能模式后可用"
+            let tr_attach = Rect { x: card2.x, y: card2.y + row_h * next_row, w: card2.w, h: row_h };
+            let side_mode = cfg.island_position.is_side();
+            let attach_sub = if side_mode {
+                "侧边模式下不可用，切换为顶部或底部灵动岛后可用"
             } else {
-                "收到通知时在灵动岛边缘亮起一圈流光"
+                "在灵动岛下方通过液态桥接弹出通知和系统横幅，不遮盖主条"
             };
             draw_setting_row_header(
-                &self.dc, &mut self.svg, tr_comet, IconKind::Sparkles,
-                "流光边框特效",
-                comet_sub,
+                &self.dc, &mut self.svg, tr_attach, IconKind::Droplet,
+                "通知与横幅下方弹出",
+                attach_sub,
                 theme, &self.fmt_row_title, &self.fmt_row_sub, 88.0,
             );
-            let tt_comet = Rect {
-                x: tr_comet.x + tr_comet.w - 78.0,
-                y: tr_comet.y + (row_h - 20.0) * 0.5,
+            let tt_attach = Rect {
+                x: tr_attach.x + tr_attach.w - 78.0,
+                y: tr_attach.y + (row_h - 20.0) * 0.5,
                 w: 38.0,
                 h: 20.0,
             };
-            if cfg.performance_mode {
-                draw_toggle_disabled(&self.dc, tt_comet, theme);
+            if side_mode {
+                draw_toggle_disabled(&self.dc, tt_attach, theme);
                 let rb = Rect {
-                    x: tr_comet.x + tr_comet.w - 30.0,
-                    y: tr_comet.y + (tr_comet.h - 22.0) * 0.5,
+                    x: tr_attach.x + tr_attach.w - 30.0,
+                    y: tr_attach.y + (tr_attach.h - 22.0) * 0.5,
                     w: 22.0,
                     h: 22.0,
                 };
                 draw_reset_icon_btn(&self.dc, &mut self.svg, rb, false, false, theme);
             } else {
-                self.zones.push(HitZone { id: ControlId::ToggleToastCometBorder, rect: tt_comet });
+                push_zone_clipped(&mut self.zones, ControlId::ToggleToastAttachedBelow, tt_attach);
                 draw_toggle(
                     &self.dc,
-                    tt_comet,
-                    cfg.toast_comet_border,
-                    self.hovered == Some(ControlId::ToggleToastCometBorder),
+                    tt_attach,
+                    cfg.toast_attached_below,
+                    self.hovered == Some(ControlId::ToggleToastAttachedBelow),
                     theme,
                 );
-                self.push_reset_btn(tr_comet, ResetField::ToastCometBorder, cfg, theme);
+                self.push_reset_btn_clipped(tr_attach, ResetField::ToastAttachedBelow, cfg, theme, view_top);
+            }
+            next_row += 1.0;
+
+            let tr_effect = Rect { x: card2.x, y: card2.y + row_h * next_row, w: card2.w, h: row_h };
+            let effect_sub = if cfg.performance_mode {
+                "性能模式下已自动关闭，关闭性能模式后可用"
+            } else if cfg.toast_bubble_available() {
+                "选择收到系统通知时的视觉特效样式"
+            } else {
+                "选择通知特效样式；开启下方弹出后可选泡泡弹出"
+            };
+            if cfg.performance_mode {
+                let eff_w = self.dropdown_width(DropdownKind::ToastEffect, (tr_effect.w * 0.46).min(310.0));
+                draw_setting_row_header(
+                    &self.dc, &mut self.svg, tr_effect, IconKind::Sparkles,
+                    "通知特效",
+                    effect_sub,
+                    theme, &self.fmt_row_title, &self.fmt_row_sub, eff_w + 46.0,
+                );
+                let dd_eff = Rect {
+                    x: tr_effect.x + tr_effect.w - 38.0 - eff_w,
+                    y: tr_effect.y + (row_h - 26.0) * 0.5,
+                    w: eff_w,
+                    h: 26.0,
+                };
+                draw_dropdown_disabled(&self.dc, &mut self.svg, dd_eff, "无特效", theme, &self.fmt_nav);
+                let rb = Rect {
+                    x: tr_effect.x + tr_effect.w - 30.0,
+                    y: tr_effect.y + (tr_effect.h - 22.0) * 0.5,
+                    w: 22.0,
+                    h: 22.0,
+                };
+                draw_reset_icon_btn(&self.dc, &mut self.svg, rb, false, false, theme);
+            } else {
+                self.draw_dropdown_row(
+                    tr_effect, IconKind::Sparkles, "通知特效", effect_sub,
+                    DropdownKind::ToastEffect,
+                    DropdownKind::ToastEffect.options()[DropdownKind::ToastEffect.selected_index(cfg)],
+                    Some(ResetField::ToastEffect), clip_bounds, cfg, theme,
+                );
             }
         }
 
@@ -4846,6 +4929,7 @@ impl SettingsWindow {
         unsafe {
             self.dc.PopAxisAlignedClip();
         }
+        self.draw_scrollbar_thumb(view_top, view_h, content_total_h, theme);
     }
 
     fn render_appearance_tab(&mut self, cx: f32, cw: f32, cfg: &AppConfig, theme: &Theme) {

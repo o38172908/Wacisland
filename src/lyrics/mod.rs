@@ -1,5 +1,6 @@
 pub mod align;
 pub mod browser_bridge;
+mod browser_identify;
 pub mod browser_uia;
 pub mod http;
 pub mod lrc;
@@ -33,6 +34,10 @@ use crate::lyrics::align::{
 use crate::lyrics::browser_bridge::{
     ensure_bridge_token, normalize_bridge_match_title, split_normalized_title_segs,
     BridgeTimelineSample, BrowserBridgeServer, BrowserBridgeSnapshot, BRIDGE_CONNECTED_TTL,
+};
+use crate::lyrics::browser_identify::{
+    build_title_only_fallback, resolve_layer1, resolve_layer2_itunes, verify_reverse_match,
+    BrowserIdentifyCache, BrowserTrackContext, FALLBACK_TRIGGER_SCORE,
 };
 use crate::lyrics::browser_uia::probe_active_browser_url;
 use crate::lyrics::lrc::{has_word_by_word_data, is_credit_line, LyricLine};
@@ -610,6 +615,7 @@ struct FetchJob {
     track_key: String,
     cache_key: CacheKey,
     query: Arc<TrackQuery>,
+    browser_ctx: Option<Box<BrowserTrackContext>>,
     mode: LyricSourceMode,
     manual_source: LyricSource,
     want_wbw: bool,
@@ -637,6 +643,8 @@ struct RequestSignature {
     browser_auto_align: bool,
     browser_uia_probe: bool,
     art_aspect_bucket: u8,
+    // B站多P合集切P时SMTC主标题与UP主可能不变，仅时长变化，需纳入签名重触发抓取
+    browser_duration_bucket: u32,
 }
 
 fn browser_art_aspect_bucket(is_browser: bool, aspect_ratio: f32) -> u8 {
@@ -737,19 +745,189 @@ fn set_current_thread_low_memory_priority() {
     }
 }
 
-fn run_fetch_once(job: &FetchJob, wbw_circuits: &WbwCircuits) -> Option<SourceMatch> {
+fn run_fetch_with_query(
+    query: &Arc<TrackQuery>,
+    job: &FetchJob,
+    wbw_circuits: &WbwCircuits,
+) -> Option<SourceMatch> {
     match job.mode {
         LyricSourceMode::Auto => {
-            fetch_auto_concurrent(&job.query, job.want_wbw, &job.cancel, wbw_circuits)
+            fetch_auto_concurrent(query, job.want_wbw, &job.cancel, wbw_circuits)
         }
         LyricSourceMode::Manual => fetch_from_source(
             job.manual_source,
-            &job.query,
+            query,
             job.want_wbw && !wbw_circuits.is_source_open(job.manual_source),
             &job.cancel,
             Instant::now() + HARD_TIMEOUT,
         ),
     }
+}
+
+fn run_fetch_once(job: &FetchJob, wbw_circuits: &WbwCircuits) -> Option<SourceMatch> {
+    run_fetch_with_query(&job.query, job, wbw_circuits)
+}
+
+/// 仅在浏览器来源执行 Fast Path 本地优先 + 双层歌名识别与严格增分覆盖，不改动原生音乐播放器逻辑。
+fn run_browser_fetch_pipeline(
+    job: &FetchJob,
+    bctx: &BrowserTrackContext,
+    id_cache: &mut BrowserIdentifyCache,
+    wbw_circuits: &WbwCircuits,
+    generation: &AtomicU64,
+) -> (Option<SourceMatch>, bool) {
+    let mut seen: Vec<(String, String, u32)> = Vec::with_capacity(4);
+    let make_seen_key = |q: &TrackQuery| {
+        (
+            q.primary_cache.norm_title.clone(),
+            q.primary_cache.norm_artist.clone(),
+            (q.duration_secs / 5.0).round().max(0.0) as u32,
+        )
+    };
+    let try_query = |seen: &mut Vec<(String, String, u32)>,
+                     is_browser: bool,
+                     t: &str,
+                     a: &str,
+                     alb: &str,
+                     dur: f64|
+     -> Option<SourceMatch> {
+        if is_job_stale(job, generation) {
+            return None;
+        }
+        let q = Arc::new(build_track_query_with_media(is_browser, t, a, alb, dur, 0.0));
+        if q.clean_title.is_empty() {
+            return None;
+        }
+        let sk = make_seen_key(&q);
+        if seen.contains(&sk) {
+            return None;
+        }
+        seen.push(sk);
+        run_fetch_with_query(&q, job, wbw_circuits)
+    };
+
+    let (mut fetched, mut skip_cache, mut is_multipart) = (None::<SourceMatch>, false, false);
+    let has_reliable_meta = (!job.query.clean_artist.is_empty() && !job.query.artist_is_channel)
+        || !bctx.raw_album.trim().is_empty();
+
+    // Fast Path：元信息可靠时优先直查，高分命中即结束（零 UIA、零额外 HTTP）
+    if has_reliable_meta && !is_job_stale(job, generation) {
+        seen.push(make_seen_key(&job.query));
+        fetched = run_fetch_once(job, wbw_circuits);
+        if fetched.as_ref().is_some_and(|m| m.score >= FALLBACK_TRIGGER_SCORE) {
+            return (fetched, false);
+        }
+    }
+
+    // 第一层：优先读取 Chrome 扩展 Bridge URL（支持背景/锁定分页），无扩展时回退原生 UIA
+    if !is_job_stale(job, generation) {
+        let bridge_url = latest_matching_bridge_snapshot(
+            BRIDGE_CONNECTED_TTL,
+            &bctx.raw_title,
+            &job.query.clean_title,
+            bctx.duration_secs,
+        )
+        .filter(|s| !s.is_ad && !s.url.trim().is_empty())
+        .map(|s| s.url);
+        if let Some((r, via)) = resolve_layer1(bctx, bridge_url.as_deref(), id_cache, &job.cancel) {
+            if let Some(m) = try_query(
+                &mut seen,
+                !r.use_strict_duration,
+                &r.title,
+                &r.artist,
+                &r.album,
+                r.duration_secs,
+            ) {
+                if fetched.as_ref().is_none_or(|old| m.score > old.score) {
+                    logger::info(
+                        "LYRICS",
+                        &format!(
+                            "Browser L1 [{via}] ({}) '{}' - '{}' (score={})",
+                            r.source_tag, r.title, r.artist, m.score
+                        ),
+                    );
+                    skip_cache = r.skip_cache;
+                    is_multipart = r.skip_cache;
+                    fetched = Some(m);
+                }
+            }
+        }
+    }
+
+    // 未跑过 Fast Path 且仍未达高分时，补跑一次原 SMTC 查询（严格增分才覆盖）
+    if !has_reliable_meta
+        && !is_job_stale(job, generation)
+        && fetched.as_ref().is_none_or(|m| m.score < FALLBACK_TRIGGER_SCORE)
+    {
+        let sk = make_seen_key(&job.query);
+        if !seen.contains(&sk) {
+            seen.push(sk);
+            if let Some(m) = run_fetch_once(job, wbw_circuits) {
+                if fetched.as_ref().is_none_or(|old| m.score > old.score) {
+                    fetched = Some(m);
+                    skip_cache = is_multipart;
+                }
+            }
+        }
+    }
+
+    // 第二层：仅在未命中或低分(<85)时走免费 iTunes 反向标准化（严格增分才覆盖）
+    if !is_job_stale(job, generation)
+        && fetched.as_ref().is_none_or(|m| m.score < FALLBACK_TRIGGER_SCORE)
+    {
+        if let Some(r) = resolve_layer2_itunes(bctx, id_cache, &job.cancel) {
+            if let Some(m) = try_query(
+                &mut seen,
+                !r.use_strict_duration,
+                &r.title,
+                &r.artist,
+                "",
+                r.duration_secs,
+            ) {
+                if fetched.as_ref().is_none_or(|old| m.score > old.score) {
+                    logger::info(
+                        "LYRICS",
+                        &format!(
+                            "Browser L2 ({}) '{}' - '{}' (score={})",
+                            r.source_tag, r.title, r.artist, m.score
+                        ),
+                    );
+                    fetched = Some(m);
+                    // 多P合集即便被 L2 提升也保持跳过共享缓存，避免串词
+                    skip_cache = is_multipart;
+                }
+            }
+        }
+    }
+
+    // 收敛的离线本地兜底：仅在非频道歌手可能阻挡切分/匹配且确实提取出新候选词时触发
+    if fetched.is_none()
+        && !is_job_stale(job, generation)
+        && !job.query.clean_artist.is_empty()
+        && !job.query.artist_is_channel
+    {
+        if let Some(fb) = build_title_only_fallback(&bctx.raw_title) {
+            let changed = fb.trim() != job.query.clean_title.trim()
+                || job.query.clean_title.contains(['-', '–', '—', '|', '｜']);
+            if changed {
+                if let Some(m) = try_query(&mut seen, true, &fb, "", "", bctx.duration_secs) {
+                    if verify_reverse_match(bctx, &m.matched_title, &m.matched_artist, m.duration_secs)
+                    {
+                        logger::info(
+                            "LYRICS",
+                            &format!(
+                                "Browser L2 (离线反向) '{}' - '{}' (score={})",
+                                m.matched_title, m.matched_artist, m.score
+                            ),
+                        );
+                        fetched = Some(m);
+                    }
+                }
+            }
+        }
+    }
+
+    (fetched, skip_cache)
 }
 
 pub struct LyricController {
@@ -963,6 +1141,11 @@ impl LyricController {
         // 这里保留用户的逐字开关意图，用于缓存键与熔断统计
         let want_wbw = cfg.word_by_word_lyrics;
         let browser_duration_blocked = is_browser && is_non_song_duration(media.duration_secs);
+        let browser_duration_bucket = if is_browser && media.duration_secs > 10.0 {
+            (media.duration_secs / 2.0).round().max(0.0) as u32
+        } else {
+            0
+        };
         let sig = RequestSignature {
             track_revision: media.track_revision,
             track_key: track_key.clone(),
@@ -977,6 +1160,7 @@ impl LyricController {
             browser_auto_align: is_browser && cfg.browser_lyrics_auto_align,
             browser_uia_probe: is_browser && cfg.browser_uia_url_probe,
             art_aspect_bucket: browser_art_aspect_bucket(is_browser, media.art_aspect_ratio),
+            browser_duration_bucket,
         };
         let same_rev_aspect_recheck = {
             let Ok(mut last) = self.last_sig.lock() else {
@@ -992,6 +1176,7 @@ impl LyricController {
                     && p.manual_source == sig.manual_source
                     && p.want_wbw == sig.want_wbw
                     && p.browser_duration_blocked == sig.browser_duration_blocked
+                    && p.browser_duration_bucket == sig.browser_duration_bucket
                     && p.art_aspect_bucket != sig.art_aspect_bucket
             });
             *last = Some(sig);
@@ -1067,6 +1252,16 @@ impl LyricController {
             }
         }
 
+        let browser_ctx = is_browser.then(|| {
+            Box::new(BrowserTrackContext {
+                app_id: media.app_id.clone(),
+                raw_title: media.title.clone(),
+                raw_artist: media.artist.clone(),
+                raw_album: media.album.clone(),
+                duration_secs: media.duration_secs,
+            })
+        });
+
         let _ = self.cmd_tx.send(WorkerMsg::Fetch(Box::new(FetchJob {
             generation: next_gen,
             track_revision: media.track_revision,
@@ -1075,6 +1270,7 @@ impl LyricController {
             track_key,
             cache_key,
             query,
+            browser_ctx,
             mode: cfg.lyrics_source_mode,
             manual_source: cfg.lyrics_manual_source,
             want_wbw,
@@ -1145,6 +1341,7 @@ fn lyrics_worker_loop(
     notify_hwnd: Arc<Mutex<isize>>,
 ) {
     set_current_thread_low_memory_priority();
+    let mut browser_id_cache = BrowserIdentifyCache::default();
 
     loop {
         let first = match rx.recv() {
@@ -1243,10 +1440,18 @@ fn lyrics_worker_loop(
         }
 
         let t0 = Instant::now();
-        let mut fetched = if neg_hit {
-            None
+        let (mut fetched, skip_shared_cache) = if neg_hit {
+            (None, false)
+        } else if let Some(ref bctx) = pending_job.browser_ctx {
+            run_browser_fetch_pipeline(
+                &pending_job,
+                bctx,
+                &mut browser_id_cache,
+                &wbw_circuits,
+                &generation,
+            )
         } else {
-            run_fetch_once(&pending_job, &wbw_circuits)
+            (run_fetch_once(&pending_job, &wbw_circuits), false)
         };
         if fetched.is_none()
             && !neg_hit
@@ -1367,7 +1572,7 @@ fn lyrics_worker_loop(
         }
 
         if let Some(ref arc) = result_arc {
-            if !from_bridge_fallback {
+            if !from_bridge_fallback && !skip_shared_cache {
                 if let Ok(mut cache) = shared_cache.lock() {
                     cache.retain(|(k, _)| k != &cache_key);
                     if cache.len() >= CACHE_CAPACITY {

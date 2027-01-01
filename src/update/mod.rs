@@ -274,18 +274,13 @@ fn compare_releases(
     let repo = repo_for_channel(channel);
     let mut best: Option<(Version, GitHubRelease)> = None;
     for raw in list {
-        if raw.draft || (channel != UpdateChannel::Beta && raw.prerelease) {
+        if raw.draft || (channel == UpdateChannel::Stable && raw.prerelease) {
             continue;
         }
         let Some(version) = parse_app_version(&raw.tag_name) else {
             continue;
         };
         if channel == UpdateChannel::Stable && version.prerelease.is_some() {
-            continue;
-        }
-        if channel == UpdateChannel::CustomMod
-            && !version.prerelease.as_deref().is_some_and(|p| p.starts_with("mod."))
-        {
             continue;
         }
         if &version <= current {

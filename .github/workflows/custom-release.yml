@@ -11,9 +11,9 @@ on:
         required: true
         type: string
       prerelease:
-        description: "Mark as prerelease (Beta channel only)"
+        description: "Mark as prerelease (always true by default for personal fork)"
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
             $pre = "${{ inputs.prerelease }}" -eq "true"
           } else {
             $tag = "${{ github.ref_name }}"
-            $pre = $tag -match "-rc\.|-beta\.|-alpha\."
+            $pre = $true
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "prerelease=$pre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -87,7 +87,7 @@ jobs:
           "@
           Set-Content -Path release_notes.md -Value $notes -Encoding UTF8
           $argsList = @("release", "create", $tag, "dist\Wacisland-Windows-amd64.exe", "-R", "${{ github.repository }}", "--target", "${{ github.sha }}", "--title", "$tag 个人整合魔改版", "--notes-file", "release_notes.md")
-          if ("${{ steps.meta.outputs.prerelease }}" -eq "True") {
+          if ("${{ steps.meta.outputs.prerelease }}" -ieq "true") {
             $argsList += "--prerelease"
           }
           gh @argsList

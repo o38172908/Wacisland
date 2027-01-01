@@ -132,15 +132,15 @@ fn custom_mod_channel_routes_to_fork_and_upgrades_mod_tags() {
 
     let cur = parse_app_version("1.0.4-mod.1").unwrap();
     let list = serde_json::to_vec(&json!([
-        metadata("v1.0.4-mod.3-rc.1", false, true),
-        metadata("v1.0.4-mod.2", false, false),
-        metadata("v1.0.5", false, false),
+        metadata("v1.0.4-mod.9", true, true),
+        metadata("v1.0.4-mod.2", false, true),
+        metadata("v1.0.4-mod.3", false, true),
     ]))
     .unwrap();
     let up = compare_releases(&list, &cur, UpdateChannel::CustomMod).unwrap().unwrap();
-    assert_eq!(up.tag, "v1.0.4-mod.2");
+    assert_eq!(up.tag, "v1.0.4-mod.3");
     assert_eq!(up.repo, "o38172908/Wacisland");
-    assert_eq!(up.version.display_str(), "1.0.4-mod.2");
+    assert_eq!(up.version.display_str(), "1.0.4-mod.3");
 
     // 切回官方正式版通道时走官方仓库并可升级至同号正式版
     let official = serde_json::to_vec(&metadata("v1.0.4", false, false)).unwrap();

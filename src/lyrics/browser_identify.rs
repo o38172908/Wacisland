@@ -155,9 +155,10 @@ struct BiliMeta {
     pages: Vec<(usize, String, f64)>,
 }
 
-/// 优先消费 Chrome 扩展 Bridge 上报的当前媒体 URL（支持背景/锁定分页），未命中时回退原生 UIA。
+/// 优先消费 Chrome 扩展 Bridge 上报的当前媒体 URL（支持背景/锁定分页），未命中且允许 UIA 时回退原生 UIA。
 fn resolve_layer1_target(
     bridge_url: Option<&str>,
+    allow_uia: bool,
     uia_fallback: impl FnOnce() -> Option<(String, u8)>,
 ) -> Option<(MediaUrl, u8, &'static str)> {
     if let Some(raw) = bridge_url.map(str::trim).filter(|s| !s.is_empty()) {
@@ -169,6 +170,9 @@ fn resolve_layer1_target(
             };
         }
     }
+    if !allow_uia {
+        return None;
+    }
     let (url, win_prio) = uia_fallback()?;
     match parse_media_url(&url)? {
         MediaUrl::Youtube { yt_music: true, .. } => None,
@@ -179,13 +183,14 @@ fn resolve_layer1_target(
 pub(crate) fn resolve_layer1(
     ctx: &BrowserTrackContext,
     bridge_url: Option<&str>,
+    allow_uia: bool,
     cache: &mut BrowserIdentifyCache,
     cancel: &AtomicBool,
 ) -> Option<(ResolvedBrowserTrack, &'static str)> {
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let (target, win_prio, via) = resolve_layer1_target(bridge_url, || {
+    let (target, win_prio, via) = resolve_layer1_target(bridge_url, allow_uia, || {
         cache.uia.read_browser_url(&ctx.app_id, &ctx.raw_title, cancel)
     })?;
     let resolved = match target {
@@ -1952,7 +1957,7 @@ mod tests {
     #[test]
     fn bridge_url_takes_priority_over_uia_and_blocks_ytm_fallback() {
         // Bridge 提供 YouTube URL 时直接以 prio=3 解析且不触发 UIA 回调
-        let yt = resolve_layer1_target(Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), || {
+        let yt = resolve_layer1_target(Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), true, || {
             panic!("Bridge 命中时不应调用 UIA");
         })
         .unwrap();
@@ -1960,7 +1965,7 @@ mod tests {
         assert_eq!(yt.0, MediaUrl::Youtube { id: "dQw4w9WgXcQ".into(), yt_music: false });
 
         // Bridge 提供 B 站多 P URL 时直接解析分集号
-        let bili = resolve_layer1_target(Some("https://www.bilibili.com/video/BV1xx411c7mD?p=3"), || {
+        let bili = resolve_layer1_target(Some("https://www.bilibili.com/video/BV1xx411c7mD?p=3"), true, || {
             panic!("Bridge 命中时不应调用 UIA");
         })
         .unwrap();
@@ -1968,13 +1973,19 @@ mod tests {
         assert_eq!(bili.0, MediaUrl::Bilibili { bvid: "BV1xx411c7mD".into(), page: 3 });
 
         // Bridge 命中 YTM 时直接跳过且绝不回退 UIA
-        let ytm = resolve_layer1_target(Some("https://music.youtube.com/watch?v=dQw4w9WgXcQ"), || {
+        let ytm = resolve_layer1_target(Some("https://music.youtube.com/watch?v=dQw4w9WgXcQ"), true, || {
             panic!("YTM Bridge 命中时不应回退 UIA");
         });
         assert!(ytm.is_none());
 
-        // 无 Bridge URL 时回退 UIA
-        let fb = resolve_layer1_target(None, || {
+        // 禁用 UIA（或扩展已连接）且无 Bridge URL 时，绝不触发 UIA 回退
+        let blocked = resolve_layer1_target(None, false, || {
+            panic!("allow_uia=false 时不应触发 UIA");
+        });
+        assert!(blocked.is_none());
+
+        // 允许 UIA 且无 Bridge URL 时回退 UIA
+        let fb = resolve_layer1_target(None, true, || {
             Some(("https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(), 2))
         })
         .unwrap();

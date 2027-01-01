@@ -819,7 +819,7 @@ fn run_browser_fetch_pipeline(
         }
     }
 
-    // 第一层：优先读取 Chrome 扩展 Bridge URL（支持背景/锁定分页），无扩展时回退原生 UIA
+    // 第一层：优先读取 Chrome 扩展 Bridge URL（支持背景/锁定分页）；仅开启 UIA 且扩展未连接时回退原生 UIA
     if !is_job_stale(job, generation) {
         let bridge_url = latest_matching_bridge_snapshot(
             BRIDGE_CONNECTED_TTL,
@@ -829,7 +829,8 @@ fn run_browser_fetch_pipeline(
         )
         .filter(|s| !s.is_ad && !s.url.trim().is_empty())
         .map(|s| s.url);
-        if let Some((r, via)) = resolve_layer1(bctx, bridge_url.as_deref(), id_cache, &job.cancel) {
+        let allow_uia = job.browser_uia_probe && !is_browser_bridge_connected();
+        if let Some((r, via)) = resolve_layer1(bctx, bridge_url.as_deref(), allow_uia, id_cache, &job.cancel) {
             if let Some(m) = try_query(
                 &mut seen,
                 !r.use_strict_duration,
@@ -1642,7 +1643,14 @@ fn collect_browser_align_context(job: &FetchJob, allow_uia: bool) -> BrowserAlig
         page_lyrics = snap.page_lyrics;
     }
 
-    if youtube_video_id.is_none() && allow_uia && job.browser_uia_probe && !job.cancel.load(Ordering::Relaxed) {
+    // 扩展已连接或已拿到 media_uid 时跳过 UIA，避免触发 Chromium 无障碍树引发卡顿或崩溃
+    if media_uid.is_none()
+        && youtube_video_id.is_none()
+        && allow_uia
+        && job.browser_uia_probe
+        && !is_browser_bridge_connected()
+        && !job.cancel.load(Ordering::Relaxed)
+    {
         let probe_title = if job.query.clean_title.is_empty() { &job.raw_title } else { &job.query.clean_title };
         if let Some(ctx) = probe_active_browser_url(&job.app_id, probe_title) {
             logger::info("LYRICS", &format!("UIA browser probe matched domain={} video_id={:?} bvid={:?}", ctx.domain, ctx.youtube_video_id, ctx.bilibili_bvid));

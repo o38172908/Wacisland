@@ -16,7 +16,9 @@ use crate::lyrics::lrc::{
     into_trimmed_string, is_credit_line, is_non_lyric_placeholder, is_pure_zh, parse_lrc,
     parse_netease_yrc, parse_qq_yrc, unescape_lrc_entities, LyricLine,
 };
-use crate::lyrics::scoring::{parse_cn_interval_secs, score_candidate, CandidateMeta, TrackQuery};
+use crate::lyrics::scoring::{
+    parse_cn_interval_secs, score_candidate, score_lyric_hint, CandidateMeta, TrackQuery,
+};
 
 #[derive(Debug, Clone)]
 pub struct SourceMatch {
@@ -26,6 +28,7 @@ pub struct SourceMatch {
     pub duration_secs: Option<f64>,
     pub matched_title: String,
     pub matched_artist: String,
+    pub lyric_hint_matched: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -454,6 +457,10 @@ fn search_keywords_cn(query: &TrackQuery) -> Vec<String> {
             push_unique(&mut keys, &format!("{title_cn} {artist_cn}"));
         } else {
             push_unique(&mut keys, &title_cn);
+            if query.has_lyric_hint() {
+                let hint_kw: String = query.lyric_hint().chars().take(16).collect();
+                push_unique(&mut keys, &format!("{title_cn} {hint_kw}"));
+            }
         }
     }
 
@@ -551,7 +558,41 @@ fn finish_match_lines(
         duration_secs: duration_secs.filter(|&d| d > 1.0).or(fallback_dur),
         matched_title,
         matched_artist,
+        lyric_hint_matched: false,
     })
+}
+
+fn candidate_top_limit(query: &TrackQuery) -> usize {
+    if query.has_lyric_hint() && query.primary_cache.artist_tokens.is_empty() {
+        5
+    } else {
+        3
+    }
+}
+
+fn apply_lyric_hint(query: &TrackQuery, mut m: SourceMatch) -> SourceMatch {
+    if query.has_lyric_hint() {
+        let delta = score_lyric_hint(query, &m.lines);
+        m.score += delta;
+        m.lyric_hint_matched = delta > 0;
+    }
+    m
+}
+
+/// 若带标题歌词线索，仅实证命中正文时立即返回；未命中则暂存最高分继续检查后续同名候选
+fn accept_candidate_match(
+    query: &TrackQuery,
+    best: &mut Option<SourceMatch>,
+    raw: SourceMatch,
+) -> Option<SourceMatch> {
+    let m = apply_lyric_hint(query, raw);
+    if !query.has_lyric_hint() || m.lyric_hint_matched {
+        return Some(m);
+    }
+    if best.as_ref().is_none_or(|b| m.score > b.score) {
+        *best = Some(m);
+    }
+    None
 }
 
 fn finish_match(
@@ -771,6 +812,7 @@ fn fetch_qq_music(
     let mut tried_ids: HashSet<i64> = HashSet::new();
     // 单一短路旗标：vkeys 任一阶段失败后，本轮搜索/歌词/译文补挂全部跳过（配合进程级冷却）
     let mut vkeys_failed = false;
+    let mut best: Option<SourceMatch> = None;
 
     for kw in &keywords {
         if is_expired(cancel, deadline) {
@@ -827,7 +869,7 @@ fn fetch_qq_music(
             continue;
         }
 
-        let deduped = take_top_n_dedup(picks, 3, |p| p.score, |p| {
+        let deduped = take_top_n_dedup(picks, candidate_top_limit(query), |p| p.score, |p| {
             let seen_mid = p.mid.as_ref().is_some_and(|m| tried_mids.contains(m));
             let seen_id = p.id.is_some_and(|i| tried_ids.contains(&i));
             if seen_mid || seen_id {
@@ -840,7 +882,7 @@ fn fetch_qq_music(
 
         for picked in deduped {
             if is_expired(cancel, deadline) {
-                return None;
+                return best;
             }
 
             let vkeys_path = picked
@@ -854,7 +896,10 @@ fn fetch_qq_music(
                     if let Some(res) = try_vkeys_qq_lyric(
                         path, picked.score, &picked.meta, true, cancel, deadline, &mut vkeys_failed,
                     ) {
-                        return Some(res);
+                        if let Some(hit) = accept_candidate_match(query, &mut best, res) {
+                            return Some(hit);
+                        }
+                        continue;
                     }
                 }
                 // vkeys 不可用时走 QQ 官方 lyric_download 的加密 QRC 并本地解密（逐字兜底）
@@ -862,7 +907,10 @@ fn fetch_qq_music(
                     if let Some(res) =
                         fetch_qq_official_qrc(id, picked.score, &picked.meta, cancel, deadline)
                     {
-                        return Some(res);
+                        if let Some(hit) = accept_candidate_match(query, &mut best, res) {
+                            return Some(hit);
+                        }
+                        continue;
                     }
                 }
             }
@@ -883,7 +931,10 @@ fn fetch_qq_music(
                                     );
                                 }
                             }
-                            return Some(res);
+                            if let Some(hit) = accept_candidate_match(query, &mut best, res) {
+                                return Some(hit);
+                            }
+                            continue;
                         }
                     }
                 }
@@ -894,14 +945,16 @@ fn fetch_qq_music(
                     if let Some(res) = try_vkeys_qq_lyric(
                         path, picked.score, &picked.meta, false, cancel, deadline, &mut vkeys_failed,
                     ) {
-                        return Some(res);
+                        if let Some(hit) = accept_candidate_match(query, &mut best, res) {
+                            return Some(hit);
+                        }
                     }
                 }
             }
         }
     }
 
-    None
+    best
 }
 
 fn fetch_netease(
@@ -921,6 +974,7 @@ fn fetch_netease(
     let mut tried_ids: HashSet<i64> = HashSet::new();
     // 本轮 vkeys 短路旗标：搜索兜底或歌词任一次失败后，后续关键词/候选不再重复卡 1s 探测
     let mut vkeys_failed = false;
+    let mut best: Option<SourceMatch> = None;
 
     for kw in &keywords {
         if is_expired(cancel, deadline) {
@@ -969,10 +1023,10 @@ fn fetch_netease(
             continue;
         }
 
-        let deduped = take_top_n_dedup(picks, 3, |p| p.score, |p| tried_ids.insert(p.id));
+        let deduped = take_top_n_dedup(picks, candidate_top_limit(query), |p| p.score, |p| tried_ids.insert(p.id));
         for picked in deduped {
             if is_expired(cancel, deadline) {
-                return None;
+                return best;
             }
 
             let lyric_path = if want_wbw {
@@ -990,7 +1044,10 @@ fn fetch_netease(
                         resp.tlyric.0.as_ref().and_then(|f| f.lyric.as_deref()),
                         resp.ytlrc.0.as_ref().and_then(|f| f.lyric.as_deref()),
                     ) {
-                        return Some(res);
+                        if let Some(hit) = accept_candidate_match(query, &mut best, res) {
+                            return Some(hit);
+                        }
+                        continue;
                     }
                 }
             }
@@ -1005,7 +1062,9 @@ fn fetch_netease(
                                 LyricSource::Netease, picked.score, &picked.meta, true,
                                 data.yrc.as_deref(), parse_netease_yrc, raw_lrc, data.trans.as_deref(), None,
                             ) {
-                                return Some(res);
+                                if let Some(hit) = accept_candidate_match(query, &mut best, res) {
+                                    return Some(hit);
+                                }
                             }
                         }
                     } else if let Some(VkeysLrcOnlyResp { data: LossyObj(Some(data)) }) = parse_vkeys_json::<VkeysLrcOnlyResp>(&body, &mut vkeys_failed) {
@@ -1014,7 +1073,9 @@ fn fetch_netease(
                             LyricSource::Netease, picked.score, &picked.meta, false,
                             None, parse_netease_yrc, raw_lrc, data.trans.as_deref(), None,
                         ) {
-                            return Some(res);
+                            if let Some(hit) = accept_candidate_match(query, &mut best, res) {
+                                return Some(hit);
+                            }
                         }
                     }
                 }
@@ -1022,7 +1083,7 @@ fn fetch_netease(
         }
     }
 
-    None
+    best
 }
 
 fn pseudo_cn_ip() -> String {
@@ -1093,15 +1154,21 @@ fn build_lrclib_search_paths(query: &TrackQuery) -> Vec<String> {
 }
 
 fn fetch_lrclib(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Option<SourceMatch> {
+    let mut best: Option<SourceMatch> = None;
     for path in build_lrclib_search_paths(query) {
         if is_expired(cancel, deadline) {
             break;
         }
         if let Some(hit) = query_lrclib_path(&path, query, cancel, deadline) {
-            return Some(hit);
+            if !query.has_lyric_hint() || hit.lyric_hint_matched {
+                return Some(hit);
+            }
+            if best.as_ref().is_none_or(|b| hit.score > b.score) {
+                best = Some(hit);
+            }
         }
     }
-    None
+    best
 }
 
 fn query_lrclib_path(path: &str, query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Option<SourceMatch> {
@@ -1121,7 +1188,8 @@ fn query_lrclib_path(path: &str, query: &TrackQuery, cancel: &AtomicBool, deadli
             duration_secs,
         };
         let Some(meta_score) = score_candidate(query, &meta) else { continue };
-        if let Some(candidate) = finish_match(LyricSource::LrcLib, meta_score, synced, duration_secs, meta.title, meta.artist) {
+        if let Some(raw_cand) = finish_match(LyricSource::LrcLib, meta_score, synced, duration_secs, meta.title, meta.artist) {
+            let candidate = apply_lyric_hint(query, raw_cand);
             if best.as_ref().is_none_or(|b| candidate.score > b.score) {
                 best = Some(candidate);
             }
@@ -1132,6 +1200,7 @@ fn query_lrclib_path(path: &str, query: &TrackQuery, cancel: &AtomicBool, deadli
 
 fn fetch_kugou(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Option<SourceMatch> {
     let mut tried_hashes: HashSet<String> = HashSet::new();
+    let mut best: Option<SourceMatch> = None;
 
     for kw in search_keywords_cn(query) {
         if is_expired(cancel, deadline) {
@@ -1154,10 +1223,10 @@ fn fetch_kugou(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Op
             ranked.push((score, hash.to_string(), duration_secs, title, artist));
         }
 
-        let top = take_top_n_dedup(ranked, 3, |r| r.0, |r| tried_hashes.insert(r.1.clone()));
+        let top = take_top_n_dedup(ranked, candidate_top_limit(query), |r| r.0, |r| tried_hashes.insert(r.1.clone()));
         for (meta_score, hash, duration_secs, title, artist) in top {
             if is_expired(cancel, deadline) {
-                return None;
+                return best;
             }
             let dur_ms = duration_secs.map(|d| (d * 1000.0).round() as u64).unwrap_or(0);
             let cand_path = format!("/search?ver=1&man=yes&client=pc&hash={}&duration={dur_ms}", url_encode(&hash));
@@ -1171,15 +1240,18 @@ fn fetch_kugou(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Op
             let Some(KugouDlResp { content }) = parse_json::<KugouDlResp>(&dl_body) else { continue };
             let Some(raw_lrc) = content.as_deref().and_then(decode_base64_utf8) else { continue };
             if let Some(matched) = finish_match(LyricSource::Kugou, meta_score, &raw_lrc, duration_secs, title, artist) {
-                return Some(matched);
+                if let Some(hit) = accept_candidate_match(query, &mut best, matched) {
+                    return Some(hit);
+                }
             }
         }
     }
-    None
+    best
 }
 
 fn fetch_kuwo(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Option<SourceMatch> {
     let mut tried_rids: HashSet<String> = HashSet::new();
+    let mut best: Option<SourceMatch> = None;
 
     for kw in search_keywords_cn(query) {
         if is_expired(cancel, deadline) {
@@ -1207,10 +1279,10 @@ fn fetch_kuwo(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Opt
             ranked.push((score, rid.to_string(), duration_secs, title, artist));
         }
 
-        let top = take_top_n_dedup(ranked, 3, |r| r.0, |r| tried_rids.insert(r.1.clone()));
+        let top = take_top_n_dedup(ranked, candidate_top_limit(query), |r| r.0, |r| tried_rids.insert(r.1.clone()));
         for (meta_score, rid, duration_secs, title, artist) in top {
             if is_expired(cancel, deadline) {
-                return None;
+                return best;
             }
             let lrc_path = format!("/newh5/singles/songinfoandlrc?musicId={rid}&httpsStatus=1");
             let Some((200, lrc_body)) = http_get("m.kuwo.cn", &lrc_path, "", cancel, deadline) else { continue };
@@ -1229,11 +1301,13 @@ fn fetch_kuwo(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Opt
             let lines = parse_kuwo_lrclist(raw_entries);
             let api_dur = data.songinfo.0.and_then(|s| s.duration.0).filter(|&d| d > 1.0);
             if let Some(matched) = finish_match_lines(LyricSource::Kuwo, meta_score, lines, duration_secs.or(api_dur), title, artist) {
-                return Some(matched);
+                if let Some(hit) = accept_candidate_match(query, &mut best, matched) {
+                    return Some(hit);
+                }
             }
         }
     }
-    None
+    best
 }
 
 fn looks_like_foreign_lyric(s: &str) -> bool {

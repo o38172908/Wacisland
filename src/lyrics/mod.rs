@@ -611,6 +611,7 @@ struct CacheKey {
     want_wbw: bool,
     title: String,
     artist: String,
+    lyric_hint: String,
     duration_bucket: u32,
 }
 
@@ -634,12 +635,19 @@ impl CacheKey {
                     manual_source,
                     LyricSource::Kugou | LyricSource::Kuwo | LyricSource::LrcLib | LyricSource::Bridge
                 ));
+        let artist = query.cache_artist_key().to_string();
+        let lyric_hint = if artist.is_empty() {
+            query.lyric_hint().to_string()
+        } else {
+            String::new()
+        };
         Self {
             mode,
             manual_source,
             want_wbw,
             title: query.cache_title_key().to_string(),
-            artist: query.cache_artist_key().to_string(),
+            artist,
+            lyric_hint,
             duration_bucket: (query.duration_secs / 2.0).round().max(0.0) as u32,
         }
     }
@@ -919,9 +927,10 @@ fn run_browser_fetch_pipeline(
         }
     }
 
-    // 第二层：仅在未命中或低分(<85)且总预算未耗尽时走免费 iTunes 反向标准化（严格增分才覆盖）
+    // 第二层：仅在未命中或低分(<85)且尚未通过标题歌词线索实证锁定时走免费 iTunes 反向标准化
     if !is_job_stale(job, generation)
         && Instant::now() < pipeline_deadline
+        && !fetched.as_ref().is_some_and(|m| m.lyric_hint_matched)
         && fetched.as_ref().is_none_or(|m| m.score < FALLBACK_TRIGGER_SCORE)
     {
         if let Some(r) = resolve_layer2_itunes(bctx, id_cache, &job.cancel) {
@@ -2738,6 +2747,7 @@ mod tests {
             duration_secs: Some(200.0),
             matched_title: "Song".into(),
             matched_artist: "Artist".into(),
+            lyric_hint_matched: false,
         }
     }
 
@@ -2900,6 +2910,7 @@ mod tests {
                 want_wbw: false,
                 title: format!("song{i}"),
                 artist: "artist".into(),
+                lyric_hint: String::new(),
                 duration_bucket: 100,
             };
             negative_cache_insert(&mut neg, key, t0);
@@ -3111,6 +3122,7 @@ mod tests {
             duration_secs: Some(240.0),
             matched_title: "Wrong Remix".into(),
             matched_artist: "DJ".into(),
+            lyric_hint_matched: false,
         };
         let consensus_a = SourceMatch {
             source: LyricSource::Netease,
@@ -3119,6 +3131,7 @@ mod tests {
             duration_secs: Some(210.0),
             matched_title: "晴天".into(),
             matched_artist: "周杰伦".into(),
+            lyric_hint_matched: false,
         };
         let consensus_b = SourceMatch {
             source: LyricSource::LrcLib,
@@ -3127,6 +3140,7 @@ mod tests {
             duration_secs: Some(211.0),
             matched_title: "晴天".into(),
             matched_artist: "周杰伦".into(),
+            lyric_hint_matched: false,
         };
         let winner = pick_best_auto_match(vec![outlier, consensus_a, consensus_b]).unwrap();
         assert_eq!(winner.matched_title, "晴天");

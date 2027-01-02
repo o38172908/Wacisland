@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::lyrics::http::{http_get, http_get_stream, url_encode, StreamAction};
 use crate::lyrics::scoring::{
-    build_track_query_inner, is_cjk_ideograph, normalize_token, to_simplified_chinese,
+    build_track_query_with_media, is_cjk_ideograph, normalize_token, to_simplified_chinese,
 };
 
 const YOUTUBE_STREAM_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -1729,7 +1729,7 @@ fn pick_best_itunes(items: &[ItunesItem], ctx: &BrowserTrackContext) -> Option<(
 
 fn build_itunes_term(raw_title: &str, raw_artist: &str) -> String {
     // 复用浏览器标题解析器（剥离翻唱署名、噪音括号与频道名），避免将搬运 UP 主与翻唱尾段直接送入 iTunes
-    let parsed = build_track_query_inner(true, raw_title, raw_artist, "", 0.0);
+    let parsed = build_track_query_with_media(true, raw_title, raw_artist, "", 0.0, 0.0);
     let ct = if !parsed.clean_title.is_empty() {
         let cleaned = strip_noise_tags(&parsed.clean_title);
         if cleaned.is_empty() { parsed.clean_title.clone() } else { cleaned }

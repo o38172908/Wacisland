@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "wacisland"
-version = "1.0.4-mod.6"
+version = "1.0.4-mod.7"
 dependencies = [
  "embed-resource",
  "miniz_oxide",
